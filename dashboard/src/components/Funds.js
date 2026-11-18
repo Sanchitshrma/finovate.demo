@@ -21,7 +21,10 @@ const Funds = () => {
       setLoading(true);
       
       // Fetch holdings to calculate used margin
-      const holdingsRes = await api.get("/allHoldings");
+      const [holdingsRes, fundsRes] = await Promise.all([
+        api.get("/allHoldings"),
+        api.get("/funds"),
+      ]);
       const holdings = holdingsRes.data;
 
       // Calculate used margin (total investment)
@@ -30,8 +33,9 @@ const Funds = () => {
         0
       );
 
-      const openingBalance = 50000; // Virtual starting balance
-      const availableMargin = openingBalance - usedMargin;
+      // The server keeps the cash ledger: buys spend it and sells return it.
+      const openingBalance = fundsRes.data.openingBalance;
+      const availableMargin = fundsRes.data.cash;
 
       setFundsData({
         openingBalance,

@@ -100,11 +100,16 @@ JWT_EXPIRES_IN=1h
 AUTH_HANDOFF_TTL_SECONDS=60
 CORS_ORIGINS=http://localhost:3000,http://localhost:3001
 GEMINI_API_KEY=
+STARTING_BALANCE=50000
+PRICE_TOLERANCE_PCT=25
 ```
-Replace the JWT placeholder with a new secret (for example, generate one with `openssl rand -hex 32`). Set `CORS_ORIGINS` to the exact public frontend and dashboard origins before deployment. Start MongoDB before starting the backend. For Atlas, use a fresh database credential in this ignored `.env` file.
+See `backend/.env.example` for every option, including `PRICE_CHECK`, `TRUST_PROXY` and the local-only `RATE_LIMIT_DISABLED`.
+`JWT_SECRET` must be at least 32 random characters: generate one with `openssl rand -hex 32`. The API refuses to start with a missing, short, or placeholder secret. Set `CORS_ORIGINS` to the exact public frontend and dashboard origins before deployment. Start MongoDB before starting the backend. For Atlas, use a fresh database credential in this ignored `.env` file.
 Run it:
 ```bash
-npm start
+npm run dev      # development (auto-restart)
+npm start        # production-style
+npm test         # automated tests (no database needed)
 ```
 Backend runs on `http://localhost:8000`.
 
@@ -153,9 +158,11 @@ Frontend runs on `http://localhost:3001`.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/signup` | Register a new user |
-| `POST` | `/login` | Authenticate and receive a JWT |
+| `POST` | `/signup` | Register a new user; returns a short-lived, single-use handoff code |
+| `POST` | `/login` | Authenticate; returns a short-lived, single-use handoff code |
+| `POST` | `/auth/handoff/exchange` | Exchange a handoff code for an access token (once) |
 | `GET` | `/verify` | Validate the current JWT |
+| `GET` | `/funds` | Virtual cash balance (server-side ledger) |
 | `GET` | `/allHoldings` | Get the authenticated user's holdings |
 | `GET` | `/allPositions` | Get the authenticated user's positions |
 | `POST` | `/newOrder` | Record a simulated buy/sell order |
@@ -163,7 +170,7 @@ Frontend runs on `http://localhost:3001`.
 | `GET` / `POST` / `DELETE` | `/watchlist` | Manage the user's watchlist |
 | `POST` | `/ai/insights` | Generate an experimental AI summary |
 
-All routes except `/signup` and `/login` require an `Authorization: Bearer <token>` header.
+All routes except `/signup`, `/login`, `/auth/handoff/exchange` and `/health` require an `Authorization: Bearer <token>` header.
 
 ---
 
@@ -179,7 +186,7 @@ All routes except `/signup` and `/login` require an `Authorization: Bearer <toke
 
 - Define product scope, data provenance, privacy policy, terms, and operational ownership.
 - Add server-side validation, authorization review, abuse controls, observability, and backups.
-- Add automated tests and CI for critical flows.
+- Add CI that runs `npm test` on every push (the backend has 87 automated tests; see [TESTING.md](TESTING.md)).
 - Replace browser token storage with a reviewed httpOnly-cookie session design.
 - Add source-grounded RAG only after establishing trusted, versioned source documents and evaluation criteria.
 

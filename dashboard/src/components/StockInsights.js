@@ -187,13 +187,17 @@ const StockInsights = () => {
         AI output can be inaccurate, is not investment advice, and currently
         has no source citations. Price history is generated simulated data.
       </p>
-      <div className="ai-hint">
-        AI requests use the backend key. Set GEMINI_API_KEY in backend/.env and
-        restart the API; do not put the key in a REACT_APP_* variable.
-      </div>
 
       {error && (
-        <div style={{ color: '#b91c1c', marginTop: 12 }}>{error}</div>
+        <div role="alert" style={{ color: '#b91c1c', marginTop: 12 }}>
+          {error}
+          {error === "AI summaries are not configured on the server." && (
+            <div className="ai-hint">
+              Set GEMINI_API_KEY in the backend environment and restart the API.
+              Keep the key out of frontend REACT_APP_* variables.
+            </div>
+          )}
+        </div>
       )}
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>

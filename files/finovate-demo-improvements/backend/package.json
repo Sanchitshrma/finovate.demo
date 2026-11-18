@@ -1,0 +1,37 @@
+{
+  "name": "backend",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "nodemon index.js",
+    "test": "jest --runInBand",
+    "smoke": "node scripts/smoke.js",
+    "check-data": "node scripts/check-data.js"
+  },
+  "author": "Sanchit",
+  "license": "ISC",
+  "description": "Finovate API: auth, simulated orders, portfolio and experimental AI summaries",
+  "devDependencies": {
+    "jest": "^30.5.2",
+    "nodemon": "^3.1.9",
+    "supertest": "^7.3.2"
+  },
+  "dependencies": {
+    "bcrypt": "^5.1.1",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^8.7.2",
+    "helmet": "^8.3.0",
+    "jsonwebtoken": "^9.0.2",
+    "marked": "^15.0.12",
+    "mongoose": "^8.10.1"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "jest": {
+    "testEnvironment": "node"
+  }
+}

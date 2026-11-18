@@ -17,7 +17,7 @@ function Navbar() {
       <div className="container">
         <NavLink className="navbar-brand d-flex align-items-center" to="/">
           <img
-            src="media/images/coins-solid.svg"
+            src="media/images/finovate-logo.svg"
             alt="Finovate logo"
             className="img-fluid"
             style={{ height: 26, width: 26 }}

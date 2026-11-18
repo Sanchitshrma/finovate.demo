@@ -9,10 +9,10 @@ function Footer() {
           <div className="col-12 col-md-4">
             <a className="d-flex align-items-center text-decoration-none mb-3 footer-brand" href="/">
               <img
-                src="media/images/coins-solid.svg"
+                src="media/images/finovate-logo.svg"
                 alt="Finovate logo"
                 className="img-fluid"
-                style={{ height: 24, width: 24, filter: "brightness(0) invert(1)" }}
+                style={{ height: 28, width: 28 }}
               />
               <span className="ms-2 fs-5">Finovate</span>
             </a>

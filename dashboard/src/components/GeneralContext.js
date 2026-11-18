@@ -48,7 +48,7 @@ export const GeneralContextProvider = (props) => {
       {props.children}
       {isBuyWindowOpen && <BuyActionWindow uid={selectedStockUID} />}
       {isSellWindowOpen && (
-        <SellActionWindow uid={selectedSellStockUID} availableQty={100} />
+        <SellActionWindow uid={selectedSellStockUID} />
       )}
     </GeneralContext.Provider>
   );

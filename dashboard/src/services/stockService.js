@@ -2,6 +2,8 @@
 // A production market-data provider belongs behind an authenticated backend proxy
 // with licensing, source attribution, freshness metadata, and server-side secrets.
 
+import { watchlist as catalog } from "../data/data";
+
 const priceCache = new Map();
 const CACHE_DURATION_MS = 60 * 1000;
 
@@ -17,10 +19,30 @@ const hashSymbol = (symbol) =>
 
 const round = (value) => Math.round(value * 100) / 100;
 
+// Every screen must show the same price for the same symbol at the same moment, so the
+// simulated move comes from a seeded generator (symbol + time bucket) instead of Math.random().
+const BASE_PRICES = Object.fromEntries(catalog.map((item) => [item.name, item.price]));
+
+export const getBasePrice = (symbol, fallback) =>
+  BASE_PRICES[String(symbol || "").trim().toUpperCase()] ?? finitePositive(fallback, 0);
+
+// mulberry32: small seeded PRNG returning values in [0, 1)
+const seededRandom = (seedText) => {
+  let a = hashSymbol(seedText);
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
 const createDemoPrice = (symbol, basePrice) => {
   const normalizedSymbol = String(symbol || "DEMO").trim().toUpperCase();
-  const price = finitePositive(basePrice, 80 + (hashSymbol(normalizedSymbol) % 2200));
-  const changePercent = round(Math.random() * 4 - 2);
+  const price = finitePositive(BASE_PRICES[normalizedSymbol] ?? basePrice, 80 + (hashSymbol(normalizedSymbol) % 2200));
+  const bucket = Math.floor(Date.now() / CACHE_DURATION_MS);
+  const changePercent = round(seededRandom(normalizedSymbol + ":" + bucket)() * 4 - 2);
   const change = round((price * changePercent) / 100);
 
   return {
@@ -83,6 +105,13 @@ export const getHistoricalDaily = async (symbol, years = 1) => {
     const noise = Math.sin((index + seed * 3) * 1.618) * 0.009;
     price = Math.max(1, price * (1 + wave + noise));
     history.push({ date, close: round(price), isSimulated: true });
+  }
+
+  // Anchor the series so its last close equals the symbol's reference price (same as the watchlist).
+  const reference = BASE_PRICES[normalizedSymbol];
+  if (reference && history.length) {
+    const factor = reference / history[history.length - 1].close;
+    history.forEach((point) => { point.close = round(point.close * factor); });
   }
 
   return history;

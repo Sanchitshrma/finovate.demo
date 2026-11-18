@@ -10,4 +10,7 @@ const HoldingsSchema = new Schema({
   day: String,
 });
 
+// One row per (user, symbol); also makes concurrent first-buys safe.
+HoldingsSchema.index({ userId: 1, name: 1 }, { unique: true });
+
 module.exports = { HoldingsSchema };

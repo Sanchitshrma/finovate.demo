@@ -1,4 +1,4 @@
-// Gemini client backed by the dashboard API proxy.
+// Client for the backend AI proxy. The Gemini key lives ONLY on the server.
 import api from "./axios";
 
 export async function generateStockInsights({ symbol, history, extraContext }) {
@@ -12,9 +12,11 @@ export async function generateStockInsights({ symbol, history, extraContext }) {
       history: sampled.map((p) => ({ date: p.date.toISOString(), close: p.close })),
       extraContext,
     };
+
+    const { data } = await api.post("/ai/insights", payload);
+    return data; // { text, html }
   } catch (proxyErr) {
-    // Surface backend error directly in the UI instead of falling back to browser fetch,
-    // which often results in an unhelpful "Failed to fetch".
+    // Surface the backend's message directly in the UI.
     const backendMessage =
       proxyErr?.response?.data?.message ||
       proxyErr?.response?.data?.error ||

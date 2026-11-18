@@ -318,12 +318,6 @@ export const watchlist = [
     isDown: false,
   },
   {
-    name: "COALINDIA",
-    price: 234.90,
-    percent: "-0.45%",
-    isDown: true,
-  },
-  {
     name: "GAIL",
     price: 178.45,
     percent: "0.56%",

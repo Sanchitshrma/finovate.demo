@@ -4,7 +4,7 @@ import api from "../utils/axios";
 
 import GeneralContext from "./GeneralContext";
 import Modal from "./Modal";
-import { watchlist } from "../data/data";
+import { getStockPrice, getBasePrice } from "../services/stockService";
 import "./BuyActionWindow.css";
 
 const SellActionWindow = ({ uid }) => {
@@ -29,10 +29,13 @@ const SellActionWindow = ({ uid }) => {
     fetchHoldings();
 
     // Auto-populate price from watchlist
-    const stock = watchlist.find((s) => s.name === uid);
-    if (stock) {
-      setStockPrice(stock.price);
-    }
+    let cancelled = false;
+    getStockPrice(uid, getBasePrice(uid)).then((quote) => {
+      if (!cancelled && quote?.price) setStockPrice(quote.price);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [uid]);
 
   useEffect(() => {
@@ -64,12 +67,12 @@ const SellActionWindow = ({ uid }) => {
     }).format(value || 0);
 
   const handleSellClick = async () => {
-    if (stockQuantity <= 0 || stockPrice <= 0) {
+    if (!Number.isInteger(stockQuantity) || stockQuantity <= 0 || stockPrice <= 0) {
       setModal({
         isOpen: true,
         type: 'error',
         title: 'Invalid Input',
-        message: 'Please enter valid quantity and price.'
+        message: 'Quantity must be a whole number and price must be positive.'
       });
       return;
     }

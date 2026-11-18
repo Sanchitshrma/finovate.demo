@@ -11,6 +11,7 @@ const Summary = () => {
     currentValue: 0,
     totalPnL: 0,
     totalPnLPercent: 0,
+    openingBalance: 50000, // replaced by the server value after the first fetch
     equity: 50000, // Starting balance
     marginsUsed: 0,
   });
@@ -47,7 +48,11 @@ const Summary = () => {
       setLoading(true);
 
       // Fetch holdings
-      const holdingsRes = await api.get("/allHoldings");
+      const [holdingsRes, fundsRes] = await Promise.all([
+        api.get("/allHoldings"),
+        api.get("/funds"),
+      ]);
+      const cash = fundsRes.data.cash; // server-side cash ledger
 
       const holdingsData = holdingsRes.data;
 
@@ -93,7 +98,8 @@ const Summary = () => {
           currentValue,
           totalPnL,
           totalPnLPercent,
-          equity: 50000 - totalInvestment, // Available balance
+          openingBalance: fundsRes.data.openingBalance,
+          equity: cash, // Available balance
           marginsUsed: totalInvestment,
         });
       } else {
@@ -103,7 +109,8 @@ const Summary = () => {
           currentValue: 0,
           totalPnL: 0,
           totalPnLPercent: 0,
-          equity: 50000,
+          openingBalance: fundsRes.data.openingBalance,
+          equity: cash,
           marginsUsed: 0,
         });
       }
@@ -148,7 +155,7 @@ const Summary = () => {
 
   const investedRatio =
     portfolioData.totalInvestment > 0
-      ? (portfolioData.totalInvestment / 50000) * 100
+      ? (portfolioData.totalInvestment / portfolioData.openingBalance) * 100
       : 0;
 
   const summaryCards = [
@@ -185,7 +192,7 @@ const Summary = () => {
         </div>
         <div className="summary-badges">
           <span className="summary-badge">
-            Starting demo balance {formatCompactCurrency(50000)}
+            Starting demo balance {formatCompactCurrency(portfolioData.openingBalance)}
           </span>
           <span className={`summary-badge ${loading ? "is-muted" : ""}`}>
             {loading ? "Refreshing demo portfolio" : "Paper portfolio snapshot"}
@@ -229,7 +236,7 @@ const Summary = () => {
             </div>
             <div>
               <p>Starting demo balance</p>
-              <strong>{formatFullCurrency(50000)}</strong>
+              <strong>{formatFullCurrency(portfolioData.openingBalance)}</strong>
             </div>
           </div>
         </article>
