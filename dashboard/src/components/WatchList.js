@@ -31,7 +31,7 @@ const WatchList = () => {
   const refreshInterval = parseInt(process.env.REACT_APP_PRICE_REFRESH_INTERVAL || '30') * 1000;
 
   // Fetch user's watchlist from backend
-  const fetchUserWatchlist = async () => {
+  const fetchUserWatchlist = useCallback(async () => {
     try {
       const response = await api.get("/watchlist");
       setUserWatchlistSymbols(response.data);
@@ -40,10 +40,14 @@ const WatchList = () => {
       console.error('Failed to fetch user watchlist:', error);
       return [];
     }
-  };
+  }, []);
 
 // Fetch real-time prices for user's watchlist
-  const updatePrices = useCallback(async (symbols = userWatchlistSymbols) => {
+  // IMPORTANT: this callback must NOT depend on userWatchlistSymbols. fetchUserWatchlist() stores a fresh
+  // array in that state on every call, so depending on it made updatePrices change identity each time,
+  // which re-ran the load effect below, which fetched /watchlist again... an endless request loop
+  // (about 27 requests per second) that exhausted the API rate limit. Callers pass the symbols explicitly.
+  const updatePrices = useCallback(async (symbols) => {
     try {
       setLoading(true);
       
@@ -93,18 +97,22 @@ const WatchList = () => {
     } finally {
       setLoading(false);
     }
-  }, [userWatchlistSymbols]);
+  }, []);
 
   // Initial load of user watchlist
   useEffect(() => {
+    let active = true;
     const initializeWatchlist = async () => {
       const symbols = await fetchUserWatchlist();
-      if (symbols.length > 0) {
+      if (active && symbols.length > 0) {
         await updatePrices(symbols);
       }
     };
     initializeWatchlist();
-  }, [updatePrices]);
+    return () => {
+      active = false;
+    };
+  }, [fetchUserWatchlist, updatePrices]);
 
   // Periodic price updates
   useEffect(() => {

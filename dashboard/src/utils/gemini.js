@@ -1,7 +1,7 @@
 // Client for the backend AI proxy. The Gemini key lives ONLY on the server.
 import api from "./axios";
 
-export async function generateStockInsights({ symbol, history, extraContext }) {
+export async function generateStockInsights({ symbol, history, extraContext, dataSource }) {
   try {
     const all = history || [];
     const step = Math.max(1, Math.ceil(all.length / 300));
@@ -11,6 +11,7 @@ export async function generateStockInsights({ symbol, history, extraContext }) {
       symbol,
       history: sampled.map((p) => ({ date: p.date.toISOString(), close: p.close })),
       extraContext,
+      dataSource, // "market" for real closes, "simulated" otherwise
     };
 
     const { data } = await api.post("/ai/insights", payload);

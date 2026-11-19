@@ -1,5 +1,7 @@
 # Testing Finovate
 
+Sign-in not working? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
 Run these in order. Each layer catches a different kind of problem.
 
 ## 0. Before you change anything
@@ -10,12 +12,23 @@ cp backend/.env ../backend.env.backup       # keep your old env
 node -v                                     # must be 18 or newer (the API uses built-in fetch)
 ```
 
-## 1. Automated tests (no database needed) — 87 tests
+## 1. Automated tests (no database needed) — 118 tests
 ```bash
 cd backend && npm install && npm test
 ```
 Covers config rules, validation, order logic (including simultaneous requests), auth, access control,
 the login handoff, the AI proxy, CORS and rate limiting.
+
+Dashboard logic (chart data, price consistency, real-data fallback, no request loops) has its own tests (12):
+```bash
+cd dashboard && CI=true npm test -- --watchAll=false
+```
+
+## 1b. Check real market data works from your network
+```bash
+cd backend && npm run check-market            # TCS, RELIANCE, M&M
+```
+A `✓` per symbol means the AI Insights chart will show real prices. If every symbol fails, your network or host is blocked by the provider: set `MARKET_DATA_PROVIDER=twelvedata` and a free `TWELVE_DATA_API_KEY`.
 
 ## 2. Check your real data (read-only)
 ```bash
@@ -54,7 +67,8 @@ Remove the throw-away users afterwards in mongosh:
 - [ ] Try to buy more than your cash allows: a clear "Insufficient funds" error.
 - [ ] Sell part, then all: holdings shrink, then disappear; cash comes back.
 - [ ] Open the app in two tabs and sell the same shares in both at once: one succeeds, one is refused.
-- [ ] AI Insights: a symbol returns a summary (needs `GEMINI_API_KEY` on the backend). This feature never worked before.
+- [ ] AI Insights: for TCS the chart is irregular like a real stock (not a repeating wave), ends today, and the line under the chart names the source (e.g. Yahoo Finance). The summary appears within roughly 10–30 s.
+- [ ] AI Insights with the backend switched to `MARKET_DATA_PROVIDER=none`: the chart still renders, with an amber "Showing simulated prices" note.
 - [ ] Orders page lists your orders; Summary numbers match Funds.
 - [ ] Logo: the Finovate mark appears in the landing navbar, footer, dashboard menu and browser tab.
 - [ ] Leave the dashboard open past the token lifetime (or set JWT_EXPIRES_IN=1m): you are sent back to sign-in instead of seeing errors.

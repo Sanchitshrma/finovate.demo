@@ -24,6 +24,7 @@ const exchangeHandoff = (code) => {
 const ProtectedRoute = ({ children }) => {
   const [isAuthenticated, setIsAuthenticated] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [failureReason, setFailureReason] = useState("");
   const location = useLocation();
 
   useEffect(() => {
@@ -32,6 +33,8 @@ const ProtectedRoute = ({ children }) => {
     const verifyToken = async () => {
       const params = new URLSearchParams(location.search);
       const handoffCode = params.get("handoff");
+      // Remember this BEFORE any request: the axios interceptor clears the token on a 401.
+      const hadStoredSession = Boolean(localStorage.getItem("token"));
 
       try {
         if (handoffCode) {
@@ -58,9 +61,12 @@ const ProtectedRoute = ({ children }) => {
         }
       } catch (error) {
         console.error("Authentication failed:", error);
+        // Tell the sign-in page why it is being shown again, instead of failing silently.
+        const reason = handoffCode ? "handoff_failed" : hadStoredSession ? "session_expired" : "";
         localStorage.removeItem("token");
         localStorage.removeItem("user");
         if (active) {
+          setFailureReason(reason);
           setIsAuthenticated(false);
         }
       } finally {
@@ -98,7 +104,7 @@ const ProtectedRoute = ({ children }) => {
   }
 
   if (!isAuthenticated) {
-    window.location.href = `${FRONTEND_URL}/signup`;
+    window.location.href = `${FRONTEND_URL}/signup${failureReason ? `?error=${failureReason}` : ""}`;
     return null;
   }
 

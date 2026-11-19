@@ -3,6 +3,7 @@
 // with licensing, source attribution, freshness metadata, and server-side secrets.
 
 import { watchlist as catalog } from "../data/data";
+import api from "../utils/axios";
 
 const priceCache = new Map();
 const CACHE_DURATION_MS = 60 * 1000;
@@ -81,40 +82,66 @@ export const getBatchStockPrices = async (symbols = [], fallbackPrices = {}) =>
 
 export const clearPriceCache = () => priceCache.clear();
 
+// ── Simulated history (fallback only) ───────────────────────────────
+// A seeded random walk that always runs up to TODAY and ends at the symbol's reference price.
+// (The previous version used a sine wave, which produced a perfectly regular zig-zag, and it
+// stopped months or years before today because it counted calendar days as trading days.)
+const SIM_YEARS = 5;
+const simCache = new Map(); // `${symbol}:${yyyy-mm-dd}` -> full 5-year series
+
+const simulateFullHistory = (symbol) => {
+  const key = `${symbol}:${new Date().toISOString().slice(0, 10)}`;
+  if (simCache.has(key)) return simCache.get(key);
+
+  const rand = seededRandom(`${symbol}:history`);
+  const gauss = () => (rand() + rand() + rand() + rand() - 2) * 1.73; // ~N(0,1)
+  const end = new Date();
+  end.setHours(0, 0, 0, 0);
+  const start = new Date(end);
+  start.setFullYear(start.getFullYear() - SIM_YEARS);
+
+  let price = 100;
+  const raw = [];
+  for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    if (d.getDay() === 0 || d.getDay() === 6) continue; // no weekend bars
+    price = Math.max(1, price * (1 + 0.0003 + 0.013 * gauss()));
+    raw.push({ date: new Date(d), close: price });
+  }
+
+  const reference = BASE_PRICES[symbol] ?? 80 + (hashSymbol(symbol) % 2200);
+  const factor = reference / raw[raw.length - 1].close;
+  const series = raw.map((p) => ({ date: p.date, close: round(p.close * factor), isSimulated: true }));
+  simCache.set(key, series);
+  return series;
+};
+
 export const getHistoricalDaily = async (symbol, years = 1) => {
   const normalizedSymbol = String(symbol || "").trim().toUpperCase();
   if (!normalizedSymbol) {
     throw new Error("A stock symbol is required.");
   }
-
   const safeYears = [0.5, 1, 2, 5].includes(Number(years)) ? Number(years) : 1;
-  const points = Math.round(safeYears * 252);
-  const seed = hashSymbol(normalizedSymbol);
-  let price = 80 + (seed % 2200);
-  const start = new Date();
-  start.setDate(start.getDate() - Math.ceil(safeYears * 365));
-  const history = [];
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - Math.ceil(safeYears * 365));
+  return simulateFullHistory(normalizedSymbol).filter((p) => p.date >= cutoff);
+};
 
-  for (let index = 0; index < points; index += 1) {
-    const date = new Date(start);
-    date.setDate(start.getDate() + index);
-    const day = date.getDay();
-    if (day === 0 || day === 6) continue;
-
-    const wave = Math.sin((index + seed) / 13) * 0.012;
-    const noise = Math.sin((index + seed * 3) * 1.618) * 0.009;
-    price = Math.max(1, price * (1 + wave + noise));
-    history.push({ date, close: round(price), isSimulated: true });
+/**
+ * Real daily closes from the backend (/market/history). If the backend cannot provide them
+ * (no provider configured, symbol unknown, provider down) the simulated series is returned and
+ * flagged, so the UI never passes simulated prices off as real ones.
+ */
+export const getMarketHistory = async (symbol, years = 1) => {
+  const normalizedSymbol = String(symbol || "").trim().toUpperCase();
+  try {
+    const { data } = await api.get("/market/history", { params: { symbol: normalizedSymbol, years } });
+    const points = (data.points || []).map((p) => ({ date: new Date(`${p.date}T00:00:00Z`), close: p.close }));
+    if (points.length < 2) throw new Error("Not enough price history.");
+    return { points, source: data.source, isSimulated: false, fallbackReason: "" };
+  } catch (error) {
+    const reason = error?.response?.data?.message || error?.message || "Market data is unavailable.";
+    return { points: await getHistoricalDaily(normalizedSymbol, years), source: "simulated", isSimulated: true, fallbackReason: reason };
   }
-
-  // Anchor the series so its last close equals the symbol's reference price (same as the watchlist).
-  const reference = BASE_PRICES[normalizedSymbol];
-  if (reference && history.length) {
-    const factor = reference / history[history.length - 1].close;
-    history.forEach((point) => { point.close = round(point.close * factor); });
-  }
-
-  return history;
 };
 
 export const calculateProfitLoss = (averagePrice, currentPrice) => {

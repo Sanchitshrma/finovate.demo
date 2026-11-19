@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import OpenAccount from "../OpenAccount";
 import axios from "axios";
 import Toast from "../../components/Toast";
@@ -28,6 +28,43 @@ function Signup() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toast, setToast] = useState(null);
   const [redirecting, setRedirecting] = useState(false);
+  const [dashboardLink, setDashboardLink] = useState("");
+
+  // The dashboard sends people back here with ?error=... when it could not start their session.
+  useEffect(() => {
+    const reason = new URLSearchParams(window.location.search).get("error");
+    if (!reason) return;
+    const messages = {
+      handoff_failed:
+        "We could not start your dashboard session. Please sign in again. If this keeps happening, make sure this site and the dashboard use the same backend URL.",
+      session_expired: "Your session has ended. Please sign in again.",
+    };
+    if (messages[reason]) setToast({ message: messages[reason], type: "error" });
+    window.history.replaceState({}, document.title, window.location.pathname);
+  }, []);
+
+  // Sends the browser to the dashboard with the one-time handoff code, after checking the address.
+  const redirectToDashboard = (handoffCode) => {
+    let target = null;
+    try {
+      target = new URL(DASHBOARD_URL);
+    } catch (e) {
+      target = null;
+    }
+    if (!target || target.origin === window.location.origin) {
+      // Redirecting to ourselves would just reload this page and look like "nothing happened".
+      setRedirecting(false);
+      setToast({
+        message: `The dashboard address (${DASHBOARD_URL}) is invalid or is the same as this site (${window.location.origin}). Set REACT_APP_DASHBOARD_URL in frontend/.env to the dashboard's own address and restart the frontend.`,
+        type: "error",
+      });
+      return;
+    }
+    const redirectUrl = `${DASHBOARD_URL}?handoff=${encodeURIComponent(handoffCode)}`;
+    setDashboardLink(redirectUrl);
+    console.info(`Redirecting to the dashboard at ${DASHBOARD_URL}`);
+    window.location.href = redirectUrl;
+  };
 
   const showToast = (message, type) => {
     setToast({ message, type });
@@ -133,10 +170,7 @@ function Signup() {
         localStorage.removeItem("user");
         showToast("Account created successfully! Redirecting...", "success");
         setRedirecting(true);
-        setTimeout(() => {
-          const redirectUrl = `${DASHBOARD_URL}?handoff=${encodeURIComponent(res.data.handoffCode)}`;
-          window.location.href = redirectUrl;
-        }, 800);
+        setTimeout(() => redirectToDashboard(res.data.handoffCode), 800);
       } else {
         const res = await axios.post(`${BACKEND_URL}/login`, data);
         if (!res.data.handoffCode) {
@@ -146,10 +180,7 @@ function Signup() {
         localStorage.removeItem("user");
         showToast("Login successful! Redirecting...", "success");
         setRedirecting(true);
-        setTimeout(() => {
-          const redirectUrl = `${DASHBOARD_URL}?handoff=${encodeURIComponent(res.data.handoffCode)}`;
-          window.location.href = redirectUrl;
-        }, 800);
+        setTimeout(() => redirectToDashboard(res.data.handoffCode), 800);
       }
     } catch (error) {
       // Reset request-level state and map server error to form feedback.
@@ -171,11 +202,18 @@ function Signup() {
           }
         } else if (error.response.status === 401 || error.response.status === 403) {
           setPasswordError("Invalid email or password. Please try again.");
+        } else if (error.response.status === 429) {
+          showToast(msg, "error"); // the server's own message says how long to wait
+        } else if (error.response.status >= 500) {
+          showToast(`The server reported an error (HTTP ${error.response.status}). Check the backend terminal for details.`, "error");
         } else {
           showToast("An unexpected error occurred. Please try again.", "error");
         }
+      } else if (axios.isAxiosError(error)) {
+        // No response at all: the API is down, the URL is wrong, or the browser blocked it (CORS).
+        showToast(`Cannot reach the API at ${BACKEND_URL}. Check that the backend is running and that its CORS_ORIGINS allows ${window.location.origin}.`, "error");
       } else {
-        showToast("Network error. Please check your connection.", "error");
+        showToast(error.message || "Something went wrong. Please try again.", "error");
       }
     } finally {
       setIsSubmitting(false);
@@ -213,6 +251,11 @@ function Signup() {
           <p className="mt-3 text-muted">
             {redirecting ? "Redirecting to dashboard…" : "Processing…"}
           </p>
+          {redirecting && dashboardLink && (
+            <a href={dashboardLink} className="small">
+              Not redirected? Continue to the dashboard
+            </a>
+          )}
         </div>
       )}
       <div className="container mb-5">

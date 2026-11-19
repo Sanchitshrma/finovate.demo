@@ -38,7 +38,7 @@ api.interceptors.response.use(
       // Token expired or invalid - redirect to login
       localStorage.removeItem("token");
       localStorage.removeItem("user");
-      window.location.href = `${FRONTEND_URL}/signup`;
+      window.location.href = `${FRONTEND_URL}/signup?error=session_expired`;
     }
     return Promise.reject(error);
   }

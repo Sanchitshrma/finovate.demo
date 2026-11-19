@@ -255,3 +255,137 @@ describe("hardening", () => {
     expect((await request(app).delete("/watchlist/ITC").set(a.auth)).status).toBe(200);
   });
 });
+
+describe("real price history endpoint", () => {
+  const fakeMd = (impl) => ({ getHistory: impl });
+  const pts = [{ date: "2025-05-01", close: 3194.8 }, { date: "2025-05-02", close: 3200 }];
+
+  test("requires sign-in", async () => {
+    expect((await request(app).get("/market/history?symbol=TCS&years=1")).status).toBe(401);
+  });
+  test("returns real points for a valid request", async () => {
+    models = createFakeModels();
+    app = createApp({ config, models, marketData: fakeMd(async (symbol, years) => ({ symbol, source: "yahoo", currency: "INR", points: pts, years })) });
+    const u = await signup();
+    const r = await request(app).get("/market/history?symbol=tcs&years=5").set(u.auth);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ symbol: "TCS", source: "yahoo", years: 5 });
+  });
+  test("rejects bad symbols and unsupported ranges before calling the provider", async () => {
+    const spy = jest.fn();
+    models = createFakeModels();
+    app = createApp({ config, models, marketData: fakeMd(spy) });
+    const u = await signup();
+    expect((await request(app).get("/market/history?symbol=%24%7Bbad%7D&years=1").set(u.auth)).status).toBe(400);
+    expect((await request(app).get("/market/history?symbol=TCS&years=3").set(u.auth)).status).toBe(400);
+    expect(spy).not.toHaveBeenCalled();
+  });
+  test("provider failures reach the client as clean errors", async () => {
+    const { HttpError } = require("../lib/HttpError");
+    models = createFakeModels();
+    app = createApp({ config, models, marketData: fakeMd(async () => { throw new HttpError(502, "Market data provider is unavailable."); }) });
+    const u = await signup();
+    const r = await request(app).get("/market/history?symbol=TCS&years=1").set(u.auth);
+    expect(r.status).toBe(502);
+    expect(r.body.message).toBe("Market data provider is unavailable.");
+  });
+  test("provider 'none' answers 503 so the dashboard uses its simulation", async () => {
+    make({ marketDataProvider: "none" });
+    const u = await signup();
+    expect((await request(app).get("/market/history?symbol=TCS&years=1").set(u.auth)).status).toBe(503);
+  });
+});
+
+describe("AI request speed and timeout", () => {
+  const dense = Array.from({ length: 1260 }, (_, i) => ({ date: new Date(Date.UTC(2021, 0, 1) + i * 86400000).toISOString(), close: 100 + (i % 50) }));
+  const okFetch = () => jest.fn().mockResolvedValue({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }) });
+  afterEach(() => { delete global.fetch; });
+
+  test("turns off Gemini thinking and caps output tokens", async () => {
+    global.fetch = okFetch();
+    const u = await signup();
+    await request(app).post("/ai/insights").set(u.auth).send({ symbol: "TCS", history: dense });
+    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(body.generationConfig.thinkingConfig.thinkingBudget).toBe(0);
+    expect(body.generationConfig.maxOutputTokens).toBeGreaterThan(1000);
+  });
+  test("sends a compact prompt (about 130 sampled rows, not every day)", async () => {
+    global.fetch = okFetch();
+    const u = await signup();
+    await request(app).post("/ai/insights").set(u.auth).send({ symbol: "TCS", history: dense });
+    const prompt = JSON.parse(global.fetch.mock.calls[0][1].body).contents[0].parts[0].text;
+    const rows = prompt.split("\n").filter((l) => /^\d{4}-\d{2}-\d{2}, /.test(l));
+    expect(rows.length).toBeGreaterThan(100);
+    expect(rows.length).toBeLessThanOrEqual(135);
+    expect(rows[rows.length - 1].startsWith("2024-")).toBe(true); // the latest point is always kept
+  });
+  test("tells the model whether prices are real closes or simulated", async () => {
+    global.fetch = okFetch();
+    const u = await signup();
+    await request(app).post("/ai/insights").set(u.auth).send({ symbol: "TCS", history: dense, dataSource: "market" });
+    await request(app).post("/ai/insights").set(u.auth).send({ symbol: "TCS", history: dense });
+    const p1 = JSON.parse(global.fetch.mock.calls[0][1].body).contents[0].parts[0].text;
+    const p2 = JSON.parse(global.fetch.mock.calls[1][1].body).contents[0].parts[0].text;
+    expect(p1).toMatch(/market-data provider/);
+    expect(p1).not.toMatch(/simulated demo data/);
+    expect(p2).toMatch(/simulated demo data/);
+  });
+  test("AI_TIMEOUT_MS=0 removes the server-side time limit", async () => {
+    make({ aiTimeoutMs: 0 });
+    global.fetch = okFetch();
+    const u = await signup();
+    await request(app).post("/ai/insights").set(u.auth).send({ symbol: "TCS", history: dense });
+    // the request still carries an AbortSignal, but nothing ever aborts it
+    expect(global.fetch.mock.calls[0][1].signal.aborted).toBe(false);
+    expect(config.aiTimeoutMs).toBe(120000); // default stays generous
+  });
+  test("a slow Gemini is cut off only after the configured time, with a clear message", async () => {
+    make({ aiTimeoutMs: 30 });
+    global.fetch = jest.fn((url, opts) => new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })))));
+    const u = await signup();
+    const r = await request(app).post("/ai/insights").set(u.auth).send({ symbol: "TCS", history: dense });
+    expect(r.status).toBe(504);
+    expect(r.body.message).toMatch(/longer than the server allows/);
+  });
+});
+
+describe("sign-in robustness (login-not-redirecting fixes)", () => {
+  test("development: any localhost / 127.0.0.1 port is allowed (CRA moves apps to 3002 when 3000 is busy)", async () => {
+    for (const origin of ["http://localhost:3002", "http://127.0.0.1:3001", "http://localhost:4200"]) {
+      const r = await request(app).options("/login").set("Origin", origin).set("Access-Control-Request-Method", "POST");
+      expect(r.headers["access-control-allow-origin"]).toBe(origin);
+    }
+    expect((await request(app).get("/health").set("Origin", "https://evil.example")).status).toBe(403);
+  });
+  test("production: only the explicit CORS_ORIGINS list is allowed (no localhost wildcard)", async () => {
+    make({}, { NODE_ENV: "production", CORS_ORIGINS: "https://app.example.com" });
+    expect((await request(app).get("/health").set("Origin", "https://app.example.com")).status).toBe(200);
+    expect((await request(app).get("/health").set("Origin", "http://localhost:3002")).status).toBe(403);
+  });
+  test("successful logins never lock you out (only failed attempts count)", async () => {
+    make({ rateLimitEnabled: true });
+    await signup("me@x.co");
+    for (let i = 0; i < 15; i++) {
+      expect((await request(app).post("/login").send({ email: "me@x.co", password: pw })).status).toBe(200);
+    }
+  });
+  test("repeated WRONG passwords are still blocked", async () => {
+    make({ rateLimitEnabled: true });
+    await signup("me@x.co");
+    let last;
+    for (let i = 0; i < 12; i++) last = await request(app).post("/login").send({ email: "me@x.co", password: "WrongPass999" });
+    expect(last.status).toBe(429);
+    expect(last.body.message).toMatch(/Too many sign-in attempts/);
+  });
+  test("sign-ups are limited separately from logins", async () => {
+    make({ rateLimitEnabled: true });
+    await signup("me@x.co");
+    for (let i = 0; i < 12; i++) await request(app).post("/login").send({ email: "me@x.co", password: "WrongPass999" });
+    expect((await request(app).post("/signup").send({ email: "new@x.co", password: pw })).status).toBe(201);
+  });
+  test("an account stored with a mixed-case email can still sign in", async () => {
+    await models.Users.create({ email: "Mixed@Test.com", password: bcrypt.hashSync(pw, 4), cash: 50000 });
+    const r = await request(app).post("/login").send({ email: "Mixed@Test.com", password: pw });
+    expect(r.status).toBe(200);
+  });
+});

@@ -9,7 +9,7 @@ import {
   Tooltip,
   Legend,
 } from 'chart.js';
-import { getHistoricalDaily } from "../services/stockService";
+import { getMarketHistory } from "../services/stockService";
 import { generateStockInsights } from "../utils/gemini";
 import DOMPurify from 'dompurify';
 
@@ -25,7 +25,16 @@ const StockInsights = () => {
   const [error, setError] = useState("");
   const [rangeYears, setRangeYears] = useState(5); // 0.5, 1, 2, 5
   const [exportOpen, setExportOpen] = useState(false);
+  const [stage, setStage] = useState("");            // "prices" | "summary" while loading
+  const [dataSource, setDataSource] = useState(""); // "yahoo" | "twelvedata" | "simulated"
+  const [fallbackReason, setFallbackReason] = useState("");
   const analysisRef = useRef(null);
+
+  const SOURCE_LABEL = {
+    yahoo: "Yahoo Finance (NSE daily closes, may be delayed)",
+    twelvedata: "Twelve Data (NSE daily closes, may be delayed)",
+    simulated: "Simulated data (real market data was unavailable)",
+  };
 
   const chartData = useMemo(() => {
     const labels = history.map(h => h.date.toISOString().slice(0, 10));
@@ -72,10 +81,20 @@ const StockInsights = () => {
         setError('Enter a stock symbol (e.g., TCS, RELIANCE, INFY).');
         return;
       }
-      const hist = await getHistoricalDaily(cleaned, yr);
+      setStage("prices");
+      const market = await getMarketHistory(cleaned, yr);
+      const hist = market.points;
       setHistory(hist);
+      setDataSource(market.source);
+      setFallbackReason(market.fallbackReason || "");
       const label = yr === 0.5 ? 'last 6 months' : yr === 1 ? 'last 1 year' : yr === 2 ? 'last 2 years' : 'last 5 years';
-      const result = await generateStockInsights({ symbol: cleaned, history: hist, extraContext: `Range used: ${label}` });
+      setStage("summary");
+      const result = await generateStockInsights({
+        symbol: cleaned,
+        history: hist,
+        extraContext: `Range used: ${label}`,
+        dataSource: market.isSimulated ? "simulated" : "market",
+      });
       // Strict mode: only use server-provided HTML (no client-side markdown parsing)
       setAnalysis(result.text || "");
       let html = (result.html || '').trim();
@@ -86,9 +105,20 @@ const StockInsights = () => {
       setExportOpen(false);
     } catch (e) {
       console.error(e);
-      setError(e.message || 'Failed to generate insights.');
+      const message = e.message || 'Failed to generate insights.';
+      if (/not configured/i.test(message)) {
+        // Setup instructions are for developers; visitors just see that the feature is unavailable.
+        setError(
+          process.env.NODE_ENV === 'production'
+            ? 'AI summaries are not available right now.'
+            : 'AI summaries are not configured on the server. Add GEMINI_API_KEY to backend/.env and restart the API (never put the key in a REACT_APP_* variable).'
+        );
+      } else {
+        setError(message);
+      }
     } finally {
       setLoading(false);
+      setStage("");
     }
   };
 
@@ -96,14 +126,14 @@ const StockInsights = () => {
     if (!history || history.length < 2) return null;
     const first = history[0].close;
     const last = history[history.length - 1].close;
-    const years = rangeYears;
-    const cagr = years > 0 ? Math.pow(last / first, 1 / years) - 1 : 0;
+    const spanYears = (history[history.length - 1].date - history[0].date) / (365.25 * 24 * 3600 * 1000);
+    const cagr = spanYears > 0 ? Math.pow(last / first, 1 / spanYears) - 1 : 0;
     let peak = history[0].close, maxDD = 0;
     for (const p of history) { peak = Math.max(peak, p.close); const dd = (p.close - peak) / peak; if (dd < maxDD) maxDD = dd; }
     const rets = []; for (let i = 1; i < history.length; i++) rets.push(history[i].close / history[i-1].close - 1);
     const mean = rets.reduce((a,b)=>a+b,0)/rets.length; const var_ = rets.reduce((a,b)=>a+Math.pow(b-mean,2),0)/rets.length; const vol = Math.sqrt(var_) * Math.sqrt(252);
     return { first, last, cagr, maxDD, vol };
-  }, [history, rangeYears]);
+  }, [history]);
 
   const RangeButton = ({ y, label }) => (
     <button
@@ -170,7 +200,7 @@ const StockInsights = () => {
             className="ai-input"
           />
           <button onClick={() => run()} className="ai-primary" disabled={loading}>
-            {loading ? 'Analyzing…' : 'Get insights'}
+            {loading ? (stage === 'prices' ? 'Fetching prices…' : 'Generating summary…') : 'Get insights'}
           </button>
           <div className="ai-export">
             <button className="ai-ghost" onClick={() => setExportOpen(v=>!v)} title="Export">Export</button>
@@ -185,19 +215,22 @@ const StockInsights = () => {
       </div>
       <p className="ai-subtitle" role="note">
         AI output can be inaccurate, is not investment advice, and currently
-        has no source citations. Price history is generated simulated data.
+        has no source citations.{" "}
+        {dataSource === "simulated"
+          ? "Price history for this symbol is generated simulated data."
+          : dataSource
+            ? "Price history is daily closing prices from a market-data provider and may be delayed."
+            : "Price history comes from a market-data provider when available; otherwise it is simulated and labelled as such."}
       </p>
 
-      {error && (
-        <div role="alert" style={{ color: '#b91c1c', marginTop: 12 }}>
-          {error}
-          {error === "AI summaries are not configured on the server." && (
-            <div className="ai-hint">
-              Set GEMINI_API_KEY in the backend environment and restart the API.
-              Keep the key out of frontend REACT_APP_* variables.
-            </div>
-          )}
+      {loading && stage === "summary" && (
+        <div style={{ marginTop: 12, color: '#6b7280' }} role="status">
+          Generating the summary. This usually takes 10–30 seconds and can take longer when the AI service is busy.
         </div>
+      )}
+
+      {error && (
+        <div style={{ color: '#b91c1c', marginTop: 12 }}>{error}</div>
       )}
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>
@@ -215,10 +248,15 @@ const StockInsights = () => {
                 <div className="ai-chart" style={{ width: '100%', height: 320 }}>
                   <Line data={chartData} options={chartOptions} />
                 </div>
+                {dataSource === "simulated" && fallbackReason && (
+                  <div style={{ color: '#92400e', fontSize: 13, marginBottom: 6 }}>
+                    Showing simulated prices: {fallbackReason}
+                  </div>
+                )}
                 {stats && (
                   <div className="ai-stats" aria-live="polite">
                     Using range: {rangeYears===0.5? '6M': rangeYears+'Y'} · Start: {history[0].date.toISOString().slice(0,10)} · Latest: {history[history.length-1].date.toISOString().slice(0,10)} ·
-                    Last price: {stats.last.toFixed(2)} · CAGR: {(stats.cagr*100).toFixed(2)}% · Vol: {(stats.vol*100).toFixed(2)}% · MaxDD: {(stats.maxDD*100).toFixed(2)}%
+                    Source: {SOURCE_LABEL[dataSource] || dataSource} · Last price: {stats.last.toFixed(2)} · CAGR: {(stats.cagr*100).toFixed(2)}% · Vol: {(stats.vol*100).toFixed(2)}% · MaxDD: {(stats.maxDD*100).toFixed(2)}%
                   </div>
                 )}
               </>

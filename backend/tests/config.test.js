@@ -37,3 +37,15 @@ test("trailing slashes are stripped from CORS origins; price check can be turned
   expect(c.corsOrigins).toEqual(["https://a.com", "https://b.com"]);
   expect(c.priceCheckEnabled).toBe(false);
 });
+
+test("market data defaults to yahoo; twelvedata needs a key; unknown providers are refused", () => {
+  expect(loadConfig(ok).marketDataProvider).toBe("yahoo");
+  expect(() => loadConfig({ ...ok, MARKET_DATA_PROVIDER: "twelvedata" })).toThrow(/TWELVE_DATA_API_KEY/);
+  expect(loadConfig({ ...ok, MARKET_DATA_PROVIDER: "twelvedata", TWELVE_DATA_API_KEY: "k" }).marketDataProvider).toBe("twelvedata");
+  expect(() => loadConfig({ ...ok, MARKET_DATA_PROVIDER: "bogus" })).toThrow(/MARKET_DATA_PROVIDER/);
+});
+test("AI timeout defaults to 120 s, is configurable, and 0 means no limit", () => {
+  expect(loadConfig(ok).aiTimeoutMs).toBe(120000);
+  expect(loadConfig({ ...ok, AI_TIMEOUT_MS: "300000" }).aiTimeoutMs).toBe(300000);
+  expect(loadConfig({ ...ok, AI_TIMEOUT_MS: "0" }).aiTimeoutMs).toBe(0);
+});

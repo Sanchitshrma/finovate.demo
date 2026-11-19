@@ -38,10 +38,11 @@ function validateSignup(body = {}) {
 
 // Login does not enforce the strength rules, so accounts created earlier still work.
 function validateLogin(body = {}) {
-  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const rawEmail = typeof body.email === "string" ? body.email.trim() : "";
+  const email = rawEmail.toLowerCase();
   const password = body.password;
   if (!email || typeof password !== "string" || !password) return fail("Email and password are required");
-  return ok({ email, password });
+  return ok({ email, rawEmail, password });
 }
 
 function validateSymbol(symbol) {
@@ -89,7 +90,9 @@ function validateInsightsRequest(body = {}) {
   points.sort((a, b) => a.date - b.date);
 
   const extra = typeof body.extraContext === "string" ? body.extraContext.slice(0, 300) : "";
-  return ok({ symbol: symbol.value, points, extraContext: extra });
+  // Tells the model whether the prices are real daily closes or the demo simulation.
+  const dataSource = body.dataSource === "market" ? "market" : "simulated";
+  return ok({ symbol: symbol.value, points, extraContext: extra, dataSource });
 }
 
 module.exports = { validateEmail, validateSignup, validateLogin, validateSymbol, validateOrder, validateInsightsRequest, passwordProblem, round2, MAX_QTY };

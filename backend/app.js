@@ -11,12 +11,13 @@ const { isTradable } = require("./lib/catalog");
 const { placeOrder } = require("./lib/orderService");
 const { getFunds } = require("./lib/funds");
 const { createHandoffCode, consumeHandoffCode, issueAccessToken } = require("./lib/authCodes");
+const { createMarketData, ALLOWED_YEARS } = require("./lib/marketData");
 
 const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const isDuplicateKey = (e) => e && (e.code === 11000 || e.code === "11000");
 const HANDOFF_INVALID = "The sign-in handoff is invalid or has expired. Please sign in again.";
 
-function createApp({ config, models }) {
+function createApp({ config, models, marketData = createMarketData({ config }) }) {
   const app = express();
   const authenticateToken = createAuthMiddleware(config);
   const toPublicUser = (u) => ({ id: String(u._id), email: u.email });
@@ -28,6 +29,10 @@ function createApp({ config, models }) {
     cors({
       origin(origin, callback) {
         if (!origin || config.corsOrigins.includes(origin)) return callback(null, true);
+        // In development, React moves an app to the next free port (3002...) when its port is busy,
+        // and people open the site via 127.0.0.1. The API uses Bearer tokens (no cookies), so allowing
+        // any localhost port is safe. In production only the explicit CORS_ORIGINS list is allowed.
+        if (!config.isProd && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return callback(null, true);
         return callback(new Error("Origin is not allowed"));
       },
       methods: ["GET", "POST", "DELETE"],
@@ -37,14 +42,19 @@ function createApp({ config, models }) {
   );
   app.use(express.json({ limit: "100kb" }));
 
-  // ── Rate limits for sensitive or expensive routes ────────────────
-  const limiter = (windowMs, limit, message) =>
+  // ── Rate limits (unchanged values; can be disabled for tests) ────
+  const limiter = (windowMs, limit, message, extra = {}) =>
     config.rateLimitEnabled
-      ? rateLimit({ windowMs, limit, standardHeaders: "draft-8", legacyHeaders: false, message: { message } })
+      ? rateLimit({ windowMs, limit, standardHeaders: "draft-8", legacyHeaders: false, message: { message }, ...extra })
       : (req, res, next) => next();
-  const authLimiter = limiter(15 * 60 * 1000, 10, "Too many sign-in attempts. Please try again later.");
+  app.use(limiter(15 * 60 * 1000, 300, "Too many requests. Please try again later."));
+  // Only FAILED logins count toward the limit (so signing in and out while testing never locks you out),
+  // while repeated wrong passwords are still stopped. Sign-ups have their own counter.
+  const loginLimiter = limiter(15 * 60 * 1000, 10, "Too many sign-in attempts. Please try again in a few minutes.", { skipSuccessfulRequests: true });
+  const signupLimiter = limiter(15 * 60 * 1000, 10, "Too many sign-up attempts. Please try again in a few minutes.");
   const handoffLimiter = limiter(10 * 60 * 1000, 20, "Too many dashboard handoff attempts. Please sign in again.");
   const aiLimiter = limiter(15 * 60 * 1000, 20, "AI request limit reached. Please try again later.");
+  const marketLimiter = limiter(15 * 60 * 1000, 120, "Too many price-history requests. Please try again later.");
 
   // Compared against when the email is unknown, so response time does not reveal which emails exist.
   const dummyHash = bcrypt.hashSync("not-a-real-password", config.bcryptRounds);
@@ -82,6 +92,16 @@ function createApp({ config, models }) {
     res.json({ message: "Stock removed from watchlist" });
   }));
 
+  // ── Real price history (cached; the server never invents prices) ──
+  app.get("/market/history", authenticateToken, marketLimiter, asyncHandler(async (req, res) => {
+    const sym = v.validateSymbol(req.query.symbol);
+    if (!sym.ok) return res.status(400).json({ message: sym.message });
+    const years = Number(req.query.years || 1);
+    if (!ALLOWED_YEARS.includes(years)) return res.status(400).json({ message: "Range must be 0.5, 1, 2 or 5 years." });
+    if (config.marketDataProvider === "none") return res.status(503).json({ message: "Market data is not configured on the server." });
+    res.json(await marketData.getHistory(sym.value, years));
+  }));
+
   // ── AI insights (the Gemini key stays on the server) ─────────────
   const aiError = (res, status, message) =>
     res.status(status).json({ message, text: message, html: `<p>${message.replace(/</g, "&lt;")}</p>` });
@@ -91,7 +111,7 @@ function createApp({ config, models }) {
     if (!input.ok) return res.status(400).json({ message: input.message });
     if (!config.geminiApiKey) return aiError(res, 503, "AI summaries are not configured on the server.");
 
-    const { symbol, points, extraContext } = input.value;
+    const { symbol, points, extraContext, dataSource } = input.value;
     const first = points[0];
     const last = points[points.length - 1];
     // Use the real span of the data rather than assuming 5 years.
@@ -111,73 +131,60 @@ function createApp({ config, models }) {
     const volatility = Math.sqrt(variance) * Math.sqrt(252);
     const day = (d) => d.toISOString().slice(0, 10);
 
+    // The model only needs the shape of the series, not every daily row. Sending ~130 evenly
+    // spaced points instead of up to 750 makes the prompt several times smaller (and faster).
+    const step = Math.max(1, Math.ceil(points.length / 130));
+    const sampled = points.filter((_, i) => i % step === 0 || i === points.length - 1);
+    const recent = points.slice(-252);
+    const high52 = Math.max(...recent.map((p) => p.close));
+    const low52 = Math.min(...recent.map((p) => p.close));
+
+    const dataNote =
+      dataSource === "market"
+        ? "The price history is daily closing prices from a market-data provider and may be delayed. Do not describe it as real-time."
+        : "The price history is simulated demo data, so say that it is illustrative.";
+
     const prompt = [
       "Create a professional research brief (~500–700 words) for the stock below, in markdown with clear section headings.",
       "Sections: 1) Overview 2) Performance over the period (CAGR, annualised volatility, max drawdown) 3) Trend & key levels 4) Risks & what to watch 5) Catalysts 6) Outlook scenarios (bull / base / bear) 7) Concise closing summary.",
-      "RULES: Assume Indian markets (NSE/BSE) and use Indian Rupee (₹) only, never $ or USD. If data is unknown, say so; do not fabricate. The price history is simulated demo data, so say that it is illustrative. This is educational content, not investment advice.",
+      `RULES: Assume Indian markets (NSE/BSE) and use Indian Rupee (₹) only, never $ or USD. If data is unknown, say so; do not fabricate. ${dataNote} This is educational content, not investment advice.`,
       `Symbol: ${symbol}`,
       `Period: ${day(first.date)} to ${day(last.date)} (${years.toFixed(1)} years)`,
       `CAGR: ${(cagr * 100).toFixed(2)}%  Annualised volatility: ${(volatility * 100).toFixed(2)}%  Max drawdown: ${(maxDrawdown * 100).toFixed(2)}%`,
-      `History (date, close):\n${points.slice(-750).map((p) => `${day(p.date)}, ${p.close}`).join("\n")}`,
+      `Last close: ${last.close}  52-week high: ${high52}  52-week low: ${low52}`,
+      `Price history, evenly sampled (date, close):\n${sampled.map((p) => `${day(p.date)}, ${p.close}`).join("\n")}`,
       extraContext ? `Extra context: ${extraContext}` : "",
     ].join("\n\n");
 
+    // AI_TIMEOUT_MS=0 removes this server-side limit entirely.
+    const controller = new AbortController();
+    const timer = config.aiTimeoutMs > 0 ? setTimeout(() => controller.abort(), config.aiTimeoutMs) : null;
     let raw;
     try {
-      const model = encodeURIComponent(config.geminiModel || "gemini-3.8-flash");
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-      const requestOptions = {
+      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", {
         method: "POST",
         // The key goes in a header, not the URL, so it never lands in request logs.
         headers: { "Content-Type": "application/json", "x-goog-api-key": config.geminiApiKey },
-        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }] }),
-      };
-      let r;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        r = await fetch(url, requestOptions);
-        raw = await r.json().catch(() => ({}));
-        if (r.status !== 503 || attempt === 1) break;
-
-        const retryAfter = Number(r.headers.get("retry-after"));
-        const retryDelayMs = Number.isFinite(retryAfter) && retryAfter > 0
-          ? Math.min(retryAfter * 1000, 3000)
-          : 750 + Math.floor(Math.random() * 500);
-        console.warn("Gemini returned 503; retrying once after backoff.", { retryDelayMs });
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-      }
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          // thinkingBudget 0 switches off Gemini 2.5's hidden "thinking" phase, which is where most of the wait went.
+          generationConfig: { temperature: 0.4, maxOutputTokens: 2048, thinkingConfig: { thinkingBudget: 0 } },
+        }),
+        signal: controller.signal,
+      });
+      raw = await r.json().catch(() => ({}));
       if (!r.ok) {
-        // Keep provider diagnostics useful without logging raw error text or credentials.
-        const providerStatus = typeof raw?.error?.status === "string" ? raw.error.status : "unknown";
-        console.error("Gemini request rejected:", {
-          httpStatus: r.status,
-          providerCode: Number(raw?.error?.code) || r.status,
-          providerStatus,
-        });
-        const providerMessage = typeof raw?.error?.message === "string" ? raw.error.message : "";
-        if (/API[_ ]KEY[_ ]INVALID|API key not valid/i.test(providerMessage)) {
-          return aiError(res, 503, "Gemini rejected the backend API key. Replace GEMINI_API_KEY with a valid Google AI Studio key and restart the API.");
-        }
-        if (r.status === 429) {
-          return aiError(res, 503, "Gemini quota or rate limit reached. Check Google AI Studio usage or try again later.");
-        }
-        if (r.status === 503) {
-          return aiError(res, 503, "Gemini is temporarily overloaded after a retry. Please try again shortly.");
-        }
-        if ([400, 401, 403, 404].includes(r.status)) {
-          const reason = /^[A-Z_]+$/.test(providerStatus) ? ` (${providerStatus})` : "";
-          return aiError(res, 502, `Gemini rejected the request (HTTP ${r.status}${reason}). Check that GEMINI_API_KEY is valid and GEMINI_MODEL is available to that key.`);
-        }
-        if (r.status >= 500) {
-          return aiError(res, 502, `Gemini is temporarily unavailable (HTTP ${r.status}). Try again later.`);
-        }
-        return aiError(res, 502, `Gemini request failed (HTTP ${r.status}). Check the backend logs for the provider status.`);
+        console.error("Gemini error status:", r.status); // details stay in server logs, never in the response
+        return aiError(res, 502, "The AI service returned an error. Please try again later.");
       }
     } catch (e) {
-      const causeCode = typeof e?.cause?.code === "string" && /^[A-Z0-9_]+$/.test(e.cause.code)
-        ? e.cause.code
-        : e.name;
-      console.error("Gemini connection failed:", { name: e.name, code: causeCode });
-      return aiError(res, 502, `The backend could not connect to Gemini (${causeCode}). Check the backend network and deployment logs.`);
+      console.error("Gemini call failed:", e.name);
+      return aiError(res, e.name === "AbortError" ? 504 : 502,
+        e.name === "AbortError"
+          ? "The AI summary took longer than the server allows. Please try again."
+          : "The AI service is unavailable. Please try again later.");
+    } finally {
+      if (timer) clearTimeout(timer);
     }
 
     const text = raw?.candidates?.[0]?.content?.parts?.[0]?.text || "";
@@ -207,7 +214,7 @@ function createApp({ config, models }) {
     res.json({ token: issueAccessToken(config, user), user: toPublicUser(user) });
   }));
 
-  app.post("/signup", authLimiter, asyncHandler(async (req, res) => {
+  app.post("/signup", signupLimiter, asyncHandler(async (req, res) => {
     const input = v.validateSignup(req.body);
     if (!input.ok) return res.status(400).json({ message: input.message });
 
@@ -226,11 +233,15 @@ function createApp({ config, models }) {
     res.status(201).json({ message: "Account created.", handoffCode, user: toPublicUser(user) });
   }));
 
-  app.post("/login", authLimiter, asyncHandler(async (req, res) => {
+  app.post("/login", loginLimiter, asyncHandler(async (req, res) => {
     const input = v.validateLogin(req.body);
     if (!input.ok) return res.status(400).json({ message: input.message });
 
-    const user = await models.Users.findOne({ email: input.value.email }).select("+password");
+    // Accounts created before emails were lower-cased may be stored with their original casing.
+    const { email, rawEmail } = input.value;
+    const user =
+      (await models.Users.findOne({ email }).select("+password")) ||
+      (rawEmail !== email ? await models.Users.findOne({ email: rawEmail }).select("+password") : null);
     const match = await bcrypt.compare(input.value.password, user ? user.password : dummyHash);
     if (!user || !match) return res.status(401).json({ message: "Invalid email or password." });
 

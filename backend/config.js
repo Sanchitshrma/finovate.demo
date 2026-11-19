@@ -21,6 +21,14 @@ function loadConfig(env = process.env) {
   }
   if (!env.MONGODB_URL) errors.push("MONGODB_URL is required. Add it to backend/.env before starting the API.");
 
+  const marketDataProvider = (env.MARKET_DATA_PROVIDER || "yahoo").toLowerCase();
+  if (!["yahoo", "twelvedata", "none"].includes(marketDataProvider)) {
+    errors.push("MARKET_DATA_PROVIDER must be yahoo, twelvedata or none.");
+  }
+  if (marketDataProvider === "twelvedata" && !env.TWELVE_DATA_API_KEY) {
+    errors.push("TWELVE_DATA_API_KEY is required when MARKET_DATA_PROVIDER=twelvedata.");
+  }
+
   if (errors.length) throw new Error("Invalid configuration:\n - " + errors.join("\n - "));
 
   const corsOrigins = (env.CORS_ORIGINS || "http://localhost:3000,http://localhost:3001")
@@ -29,6 +37,7 @@ function loadConfig(env = process.env) {
     .filter(Boolean);
 
   return Object.freeze({
+    isProd: env.NODE_ENV === "production",
     port: Number(env.PORT || 8000),
     mongoUrl: env.MONGODB_URL,
     jwtSecret,
@@ -40,7 +49,12 @@ function loadConfig(env = process.env) {
     corsOrigins,
     enableSampleData: env.ENABLE_SAMPLE_DATA === "true",
     geminiApiKey: (env.GEMINI_API_KEY || env.GOOGLE_GEMINI_API_KEY || "").trim(),
-    geminiModel: (env.GEMINI_MODEL || "gemini-3.8-flash").trim(),
+    // Real price history for the AI Insights chart. "none" keeps the dashboard on its simulated data.
+    marketDataProvider,
+    twelveDataApiKey: env.TWELVE_DATA_API_KEY || "",
+    // Max time to wait for Gemini, in milliseconds. 0 means no limit from this server
+    // (your host's own request limit, e.g. Render's 100 s, still applies).
+    aiTimeoutMs: env.AI_TIMEOUT_MS === undefined || env.AI_TIMEOUT_MS === "" ? 120000 : Math.max(0, Number(env.AI_TIMEOUT_MS) || 0),
     startingBalance: Number(env.STARTING_BALANCE) || 50000,
     // The client supplies the order price, so it must stay near a server-side reference price.
     // Set PRICE_CHECK=off if you plug in a live market-data feed whose prices differ from the demo catalog.
