@@ -2,12 +2,17 @@ const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 const bcrypt = require("bcrypt");
+const crypto = require("crypto");
 const { rateLimit } = require("express-rate-limit");
+const { RedisStore } = require("rate-limit-redis");
 
 const { createAuthMiddleware } = require("./middleware/auth");
 const { HttpError } = require("./lib/HttpError");
 const v = require("./lib/validation");
 const { isTradable } = require("./lib/catalog");
+const catalogData = require("./data/catalog.json");
+const { createCache, NAMESPACE } = require("./lib/cache");
+const { createPriceHub } = require("./lib/priceHub");
 const { placeOrder } = require("./lib/orderService");
 const { getFunds } = require("./lib/funds");
 const { createHandoffCode, consumeHandoffCode, issueAccessToken } = require("./lib/authCodes");
@@ -15,9 +20,18 @@ const { createMarketData, ALLOWED_YEARS } = require("./lib/marketData");
 
 const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const isDuplicateKey = (e) => e && (e.code === 11000 || e.code === "11000");
+class AiError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
 const HANDOFF_INVALID = "The sign-in handoff is invalid or has expired. Please sign in again.";
 
-function createApp({ config, models, marketData = createMarketData({ config }) }) {
+function createApp({
+  config,
+  models,
+  cache = createCache({ redisUrl: config.redisUrl }),
+  priceHub = createPriceHub({ catalog: catalogData, config }),
+  marketData = createMarketData({ config, cache }),
+}) {
   const app = express();
   const authenticateToken = createAuthMiddleware(config);
   const toPublicUser = (u) => ({ id: String(u._id), email: u.email });
@@ -43,23 +57,37 @@ function createApp({ config, models, marketData = createMarketData({ config }) }
   app.use(express.json({ limit: "100kb" }));
 
   // ── Rate limits (unchanged values; can be disabled for tests) ────
-  const limiter = (windowMs, limit, message, extra = {}) =>
+  // The Redis store loads its script when created, so only use it when Redis is connected right now;
+  // otherwise fall back to per-process counters (and say so) instead of leaving rate limiting half-working.
+  const useRedisLimits = cache.kind === "redis" && cache.isReady();
+  if (cache.kind === "redis" && !useRedisLimits) console.warn("Redis is not connected: rate limits are per-process until the API is restarted.");
+  // With Redis the counters are shared between servers and survive restarts; without it they are per process.
+  // passOnStoreError: if Redis hiccups, requests are allowed through instead of failing.
+  const limiter = (name, windowMs, limit, message, extra = {}) =>
     config.rateLimitEnabled
-      ? rateLimit({ windowMs, limit, standardHeaders: "draft-8", legacyHeaders: false, message: { message }, ...extra })
+      ? rateLimit({
+          windowMs, limit, standardHeaders: "draft-8", legacyHeaders: false, message: { message },
+          ...(useRedisLimits
+            ? { store: new RedisStore({ sendCommand: (...args) => cache.client.call(...args), prefix: `${NAMESPACE}rl:${name}:` }), passOnStoreError: true }
+            : {}),
+          ...extra,
+        })
       : (req, res, next) => next();
-  app.use(limiter(15 * 60 * 1000, 300, "Too many requests. Please try again later."));
+  // Live-price fallback polling and health checks have their own limits and must not eat the general one.
+  app.use(limiter("general", 15 * 60 * 1000, 300, "Too many requests. Please try again later.", { skip: (req) => req.path === "/quotes" || req.path === "/health" }));
   // Only FAILED logins count toward the limit (so signing in and out while testing never locks you out),
   // while repeated wrong passwords are still stopped. Sign-ups have their own counter.
-  const loginLimiter = limiter(15 * 60 * 1000, 10, "Too many sign-in attempts. Please try again in a few minutes.", { skipSuccessfulRequests: true });
-  const signupLimiter = limiter(15 * 60 * 1000, 10, "Too many sign-up attempts. Please try again in a few minutes.");
-  const handoffLimiter = limiter(10 * 60 * 1000, 20, "Too many dashboard handoff attempts. Please sign in again.");
-  const aiLimiter = limiter(15 * 60 * 1000, 20, "AI request limit reached. Please try again later.");
-  const marketLimiter = limiter(15 * 60 * 1000, 120, "Too many price-history requests. Please try again later.");
+  const loginLimiter = limiter("login", 15 * 60 * 1000, 10, "Too many sign-in attempts. Please try again in a few minutes.", { skipSuccessfulRequests: true });
+  const signupLimiter = limiter("signup", 15 * 60 * 1000, 10, "Too many sign-up attempts. Please try again in a few minutes.");
+  const handoffLimiter = limiter("handoff", 10 * 60 * 1000, 20, "Too many dashboard handoff attempts. Please sign in again.");
+  const aiLimiter = limiter("ai", 15 * 60 * 1000, 20, "AI request limit reached. Please try again later.");
+  const quotesLimiter = limiter("quotes", 15 * 60 * 1000, 1200, "Too many price requests. Please try again later.");
+  const marketLimiter = limiter("market", 15 * 60 * 1000, 120, "Too many price-history requests. Please try again later.");
 
   // Compared against when the email is unknown, so response time does not reveal which emails exist.
   const dummyHash = bcrypt.hashSync("not-a-real-password", config.bcryptRounds);
 
-  app.get("/health", (req, res) => res.json({ ok: true }));
+  app.get("/health", (req, res) => res.json({ ok: true, cache: cache.kind, prices: priceHub.mode }));
 
   // ── Watchlist ────────────────────────────────────────────────────
   app.get("/watchlist", authenticateToken, asyncHandler(async (req, res) => {
@@ -74,6 +102,10 @@ function createApp({ config, models, marketData = createMarketData({ config }) }
 
     if (await models.Watchlist.findOne({ userId: req.user.id, symbol: sym.value })) {
       return res.status(400).json({ message: "Stock already in watchlist" });
+    }
+    // Real cap (best effort: two simultaneous adds at the limit could exceed it by one or two).
+    if ((await models.Watchlist.countDocuments({ userId: req.user.id })) >= config.maxWatchlist) {
+      return res.status(400).json({ message: `Your watchlist is full (${config.maxWatchlist} stocks). Remove one to add another.` });
     }
     try {
       await models.Watchlist.create({ userId: req.user.id, symbol: sym.value });
@@ -156,40 +188,58 @@ function createApp({ config, models, marketData = createMarketData({ config }) }
       extraContext ? `Extra context: ${extraContext}` : "",
     ].join("\n\n");
 
-    // AI_TIMEOUT_MS=0 removes this server-side limit entirely.
-    const controller = new AbortController();
-    const timer = config.aiTimeoutMs > 0 ? setTimeout(() => controller.abort(), config.aiTimeoutMs) : null;
-    let raw;
-    try {
-      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", {
-        method: "POST",
-        // The key goes in a header, not the URL, so it never lands in request logs.
-        headers: { "Content-Type": "application/json", "x-goog-api-key": config.geminiApiKey },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          // thinkingBudget 0 switches off Gemini 2.5's hidden "thinking" phase, which is where most of the wait went.
-          generationConfig: { temperature: 0.4, maxOutputTokens: 2048, thinkingConfig: { thinkingBudget: 0 } },
-        }),
-        signal: controller.signal,
-      });
-      raw = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        console.error("Gemini error status:", r.status); // details stay in server logs, never in the response
-        return aiError(res, 502, "The AI service returned an error. Please try again later.");
-      }
-    } catch (e) {
-      console.error("Gemini call failed:", e.name);
-      return aiError(res, e.name === "AbortError" ? 504 : 502,
-        e.name === "AbortError"
-          ? "The AI summary took longer than the server allows. Please try again."
-          : "The AI service is unavailable. Please try again later.");
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    // The same symbol, data source and price series always gives the same summary, so cache it (12 h by default).
+    // Identical simultaneous requests share one Gemini call, and a re-click or a refresh costs nothing.
+    const cacheKey = "ai:" + crypto.createHash("sha256")
+      .update(JSON.stringify([symbol, dataSource, extraContext, points.length, day(first.date), day(last.date), first.close, last.close, high52, low52]))
+      .digest("hex");
 
-    const text = raw?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    const { marked } = require("marked");
-    res.json({ text, html: marked.parse(text) }); // the dashboard sanitises this with DOMPurify
+    const callGemini = async () => {
+      // AI_TIMEOUT_MS=0 removes this server-side limit entirely.
+      const controller = new AbortController();
+      const timer = config.aiTimeoutMs > 0 ? setTimeout(() => controller.abort(), config.aiTimeoutMs) : null;
+      let raw;
+      try {
+        const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", {
+          method: "POST",
+          // The key goes in a header, not the URL, so it never lands in request logs.
+          headers: { "Content-Type": "application/json", "x-goog-api-key": config.geminiApiKey },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            // thinkingBudget 0 switches off Gemini 2.5's hidden "thinking" phase, which is where most of the wait went.
+            generationConfig: { temperature: 0.4, maxOutputTokens: 2048, thinkingConfig: { thinkingBudget: 0 } },
+          }),
+          signal: controller.signal,
+        });
+        raw = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          console.error("Gemini error status:", r.status); // details stay in server logs, never in the response
+          throw new AiError(502, "The AI service returned an error. Please try again later.");
+        }
+      } catch (e) {
+        if (e instanceof AiError) throw e;
+        console.error("Gemini call failed:", e.name);
+        throw new AiError(
+          e.name === "AbortError" ? 504 : 502,
+          e.name === "AbortError" ? "The AI summary took longer than the server allows. Please try again." : "The AI service is unavailable. Please try again later."
+        );
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      const text = raw?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      if (!text) throw new AiError(502, "The AI service returned an empty response. Please try again.");
+      const { marked } = require("marked");
+      return { text, html: marked.parse(text) }; // the dashboard sanitises this with DOMPurify
+    };
+
+    try {
+      const { value, hit } = await cache.wrap(cacheKey, config.aiCacheTtlSeconds, callGemini); // errors are never cached
+      res.set("X-Cache", hit ? "HIT" : "MISS");
+      return res.json(value);
+    } catch (e) {
+      if (e instanceof AiError) return aiError(res, e.status, e.message);
+      throw e;
+    }
   }));
 
   // ── Portfolio (always scoped to the signed-in user) ──────────────
@@ -198,10 +248,20 @@ function createApp({ config, models, marketData = createMarketData({ config }) }
   app.get("/orders", authenticateToken, asyncHandler(async (req, res) => res.json(await models.Orders.find({ userId: req.user.id }).sort({ date: -1 }))));
   app.get("/funds", authenticateToken, asyncHandler(async (req, res) => res.json(await getFunds(models, config, req.user.id))));
 
+  app.get("/limits", authenticateToken, (req, res) => res.json({ maxWatchlist: config.maxWatchlist }));
+
+  // Current prices from the same hub that feeds the WebSocket (used by order windows and as the polling fallback).
+  app.get("/quotes", authenticateToken, quotesLimiter, (req, res) => {
+    const list = (typeof req.query.symbols === "string" ? req.query.symbols : "").split(",").map((x) => x.trim()).filter(Boolean);
+    if (!list.length || list.length > 100) return res.status(400).json({ message: "Provide between 1 and 100 symbols." });
+    const symbols = [...new Set(list.map((x) => v.validateSymbol(x)).filter((r) => r.ok).map((r) => r.value))];
+    res.json({ source: "simulated", quotes: priceHub.getQuotes(symbols) });
+  });
+
   app.post("/newOrder", authenticateToken, asyncHandler(async (req, res) => {
     const input = v.validateOrder(req.body);
     if (!input.ok) return res.status(400).json({ message: input.message });
-    await placeOrder({ models, config }, req.user.id, input.value);
+    await placeOrder({ models, config, priceHub }, req.user.id, input.value);
     res.status(201).json({ message: "Order placed successfully" });
   }));
 

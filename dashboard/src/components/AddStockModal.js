@@ -4,10 +4,15 @@ import api from "../utils/axios";
 import { watchlist as availableStocks } from "../data/data";
 import "./AddStockModal.css";
 
-const AddStockModal = ({ isOpen, onClose, onStockAdded }) => {
+const PAGE_SIZE = 24;
+
+const AddStockModal = ({ isOpen, onClose, onStockAdded, trackedSymbols = [], isFull = false, maxWatchlist = 50 }) => {
   const [searchTerm, setSearchTerm] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  useEffect(() => { setVisibleCount(PAGE_SIZE); }, [searchTerm, isOpen]); // a new search starts from the top
 
   useEffect(() => {
     if (!isOpen) {
@@ -27,7 +32,8 @@ const AddStockModal = ({ isOpen, onClose, onStockAdded }) => {
   const filteredStocks = availableStocks.filter((stock) =>
     stock.name.toLowerCase().includes(searchTerm.toLowerCase())
   );
-  const visibleStocks = filteredStocks.slice(0, 24);
+  const visibleStocks = filteredStocks.slice(0, visibleCount);
+  const tracked = new Set(trackedSymbols);
 
   const handleAddStock = async (symbol) => {
     try {
@@ -80,9 +86,14 @@ const AddStockModal = ({ isOpen, onClose, onStockAdded }) => {
 
           <div className="modal-results-bar">
             <span>{filteredStocks.length} results found</span>
-            <span>Showing top {Math.min(visibleStocks.length, 24)} on this screen</span>
+            <span>Showing {visibleStocks.length} of {filteredStocks.length}</span>
           </div>
 
+          {isFull && (
+            <div className="error-message">
+              Your watchlist is full ({maxWatchlist} stocks). Remove one to add another.
+            </div>
+          )}
           {error && <div className="error-message">{error}</div>}
 
           <div className="stocks-list">
@@ -100,12 +111,22 @@ const AddStockModal = ({ isOpen, onClose, onStockAdded }) => {
                   <button
                     className="add-button"
                     onClick={() => handleAddStock(stock.name)}
-                    disabled={loading}
+                    disabled={loading || isFull || tracked.has(stock.name)}
                   >
-                    {loading ? "Adding..." : "+ Add"}
+                    {tracked.has(stock.name) ? "Added" : loading ? "Adding..." : "+ Add"}
                   </button>
                 </div>
               ))
+            )}
+            {filteredStocks.length > visibleStocks.length && (
+              <button
+                type="button"
+                className="add-button"
+                style={{ width: "100%", marginTop: 8 }}
+                onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
+              >
+                Show more ({filteredStocks.length - visibleStocks.length} remaining)
+              </button>
             )}
           </div>
         </div>

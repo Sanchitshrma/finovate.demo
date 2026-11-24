@@ -4,6 +4,7 @@
 
 import { watchlist as catalog } from "../data/data";
 import api from "../utils/axios";
+import priceStream from "./priceStream";
 
 const priceCache = new Map();
 const CACHE_DURATION_MS = 60 * 1000;
@@ -56,31 +57,76 @@ const createDemoPrice = (symbol, basePrice) => {
   };
 };
 
-export const getStockPrice = async (symbol, fallbackPrice) => {
-  const normalizedSymbol = String(symbol || "").trim().toUpperCase();
-  if (!normalizedSymbol) {
-    throw new Error("A stock symbol is required.");
-  }
+// ── Where prices come from ───────────────────────────────────────────
+// 1. The live WebSocket stream (when connected and the quote is fresh)
+// 2. GET /quotes on the API (the same price hub the stream and the order check use)
+// 3. A deterministic client-side simulation (only when the API is unreachable)
+// Every screen goes through here, so they all show the same price for the same symbol.
+const STREAM_FRESH_MS = 5000;
+const REST_BACKOFF_MS = 30000;
+let quotesBackoffUntil = 0; // after a failed /quotes call, don't hammer the API for a while
 
+const fromServerQuote = (q) => ({
+  symbol: q.symbol,
+  price: q.price,
+  change: q.change,
+  changePercent: Number(q.changePercent).toFixed(2) + "%",
+  isSimulated: true, // the server feed is itself simulated; the UI labels it as such
+  timestamp: new Date(q.ts || Date.now()),
+});
+
+const fetchServerQuotes = async (symbols) => {
+  if (!symbols.length || Date.now() < quotesBackoffUntil) return {};
+  try {
+    const response = await api.get("/quotes", { params: { symbols: symbols.join(",") } });
+    const out = {};
+    for (const q of (response && response.data && response.data.quotes) || []) out[q.symbol] = q;
+    return out;
+  } catch (error) {
+    quotesBackoffUntil = Date.now() + REST_BACKOFF_MS;
+    return {};
+  }
+};
+
+const clientSidePrice = (normalizedSymbol, fallbackPrice) => {
   const cached = priceCache.get(normalizedSymbol);
   if (cached && Date.now() - cached.cachedAt < CACHE_DURATION_MS) {
     return cached.data;
   }
-
   const data = createDemoPrice(normalizedSymbol, fallbackPrice);
   priceCache.set(normalizedSymbol, { data, cachedAt: Date.now() });
   return data;
 };
 
-export const getBatchStockPrices = async (symbols = [], fallbackPrices = {}) =>
-  Promise.all(
-    symbols.map((symbol) => {
-      const normalizedSymbol = String(symbol || "").trim().toUpperCase();
-      return getStockPrice(normalizedSymbol, fallbackPrices[normalizedSymbol]);
-    })
-  );
+export const getBatchStockPrices = async (symbols = [], fallbackPrices = {}) => {
+  const normalized = symbols.map((symbol) => String(symbol || "").trim().toUpperCase());
+  const found = {};
+  const missing = [];
+  for (const symbol of normalized) {
+    if (!symbol || found[symbol]) continue;
+    const live = priceStream.isFresh(symbol, STREAM_FRESH_MS) ? priceStream.getQuote(symbol) : null;
+    if (live) found[symbol] = fromServerQuote(live); else missing.push(symbol);
+  }
+  if (missing.length) {
+    const server = await fetchServerQuotes([...new Set(missing)]);
+    for (const symbol of missing) if (server[symbol]) found[symbol] = fromServerQuote(server[symbol]);
+  }
+  return normalized.map((symbol) => found[symbol] || clientSidePrice(symbol, fallbackPrices[symbol]));
+};
 
-export const clearPriceCache = () => priceCache.clear();
+export const getStockPrice = async (symbol, fallbackPrice) => {
+  const normalizedSymbol = String(symbol || "").trim().toUpperCase();
+  if (!normalizedSymbol) {
+    throw new Error("A stock symbol is required.");
+  }
+  const [price] = await getBatchStockPrices([normalizedSymbol], { [normalizedSymbol]: fallbackPrice });
+  return price;
+};
+
+export const clearPriceCache = () => {
+  priceCache.clear();
+  quotesBackoffUntil = 0;
+};
 
 // ── Simulated history (fallback only) ───────────────────────────────
 // A seeded random walk that always runs up to TODAY and ends at the symbol's reference price.

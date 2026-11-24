@@ -7,6 +7,7 @@ import { Tooltip, Grow } from "@mui/material";
 import { watchlist as staticWatchlist } from "../data/data";
 import { getBatchStockPrices } from "../services/stockService";
 import api from "../utils/axios";
+import { usePriceStream } from "../hooks/usePriceStream";
 import AddStockModal from "./AddStockModal";
 
 import {
@@ -28,7 +29,11 @@ const WatchList = () => {
   const [analyticsData, setAnalyticsData] = useState({ symbol: '', data: {} });
   const [isMoreOpen, setIsMoreOpen] = useState(false);
   const [moreSymbol, setMoreSymbol] = useState('');
+  const [maxWatchlist, setMaxWatchlist] = useState(50); // replaced by the server's real limit
   const refreshInterval = parseInt(process.env.REACT_APP_PRICE_REFRESH_INTERVAL || '30') * 1000;
+
+  // Live prices over WebSocket. The periodic refresh below stays as a safety net.
+  const { quotes: liveQuotes, status: streamStatus } = usePriceStream(userWatchlistSymbols);
 
   // Fetch user's watchlist from backend
   const fetchUserWatchlist = useCallback(async () => {
@@ -114,6 +119,37 @@ const WatchList = () => {
     };
   }, [fetchUserWatchlist, updatePrices]);
 
+  // The server's real watchlist limit (used for the "n / max" label and to disable Add when full).
+  useEffect(() => {
+    let active = true;
+    api.get("/limits")
+      .then((res) => { if (active && res.data && res.data.maxWatchlist > 0) setMaxWatchlist(res.data.maxWatchlist); })
+      .catch(() => { /* keep the default label */ });
+    return () => { active = false; };
+  }, []);
+
+  // Merge each live tick into the rows (only the rows whose quote changed are replaced).
+  useEffect(() => {
+    if (!Object.keys(liveQuotes).length) return;
+    setWatchlist((rows) => {
+      let changed = false;
+      const next = rows.map((row) => {
+        const q = liveQuotes[row.name];
+        if (!q || (q.price === row.price && row.lastUpdated && row.lastUpdated === q.receivedAt)) return row;
+        changed = true;
+        return {
+          ...row,
+          price: q.price,
+          percent: Number(q.changePercent).toFixed(2) + "%",
+          isDown: q.change < 0,
+          lastUpdated: q.receivedAt,
+          isSimulated: true,
+        };
+      });
+      return changed ? next : rows;
+    });
+  }, [liveQuotes]);
+
   // Periodic price updates
   useEffect(() => {
     if (userWatchlistSymbols.length === 0) return;
@@ -183,13 +219,40 @@ const WatchList = () => {
           </div>
           <div className="watchlist-header-meta">
             <span className="counts">
-              {watchlist.length} / 50 tracked
+              {watchlist.length} / {maxWatchlist} tracked
               {loading && <span style={{ marginLeft: "10px", fontSize: "12px" }}>Refreshing</span>}
+            </span>
+            <span
+              className="live-status"
+              role="status"
+              data-status={streamStatus}
+              title={
+                streamStatus === "live"
+                  ? "Prices are streaming from the server (simulated feed)"
+                  : streamStatus === "unauthorized"
+                    ? "Session ended: sign in again to resume live prices"
+                    : "Live stream unavailable: prices refresh periodically instead"
+              }
+              style={{
+                marginLeft: 10,
+                fontSize: 12,
+                color: streamStatus === "live" ? "#15803d" : streamStatus === "idle" ? "#6b7280" : "#b45309",
+              }}
+            >
+              <span aria-hidden="true">●</span>{" "}
+              {streamStatus === "live"
+                ? "Live · simulated"
+                : streamStatus === "connecting" || streamStatus === "reconnecting"
+                  ? "Reconnecting…"
+                  : streamStatus === "unauthorized"
+                    ? "Signed out"
+                    : "Not streaming"}
             </span>
             <button 
               className="add-stock-button"
               onClick={() => setIsAddModalOpen(true)}
-              title="Add stock to watchlist"
+              disabled={userWatchlistSymbols.length >= maxWatchlist}
+              title={userWatchlistSymbols.length >= maxWatchlist ? `Watchlist is full (${maxWatchlist}). Remove a stock to add another.` : "Add stock to watchlist"}
               aria-label="Add stock to watchlist"
             >
               + Add Stock
@@ -234,6 +297,9 @@ const WatchList = () => {
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
         onStockAdded={handleStockAdded}
+        trackedSymbols={userWatchlistSymbols}
+        isFull={userWatchlistSymbols.length >= maxWatchlist}
+        maxWatchlist={maxWatchlist}
       />
 
       <AnalyticsModal

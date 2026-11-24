@@ -43,10 +43,11 @@ async function addToHolding(Holdings, userId, name, qty, price) {
  *   BUY : reserve cash (atomic, guarded) -> update holding -> (refund cash if that fails) -> record order
  *   SELL: take shares (atomic, guarded)  -> credit cash -> record order
  */
-async function placeOrder({ models, config }, userId, order) {
+async function placeOrder({ models, config, priceHub = null }, userId, order) {
   const { name, qty, price, mode } = order;
 
-  const priceCheck = checkPrice(name, price, config);
+  const live = priceHub ? priceHub.getQuote(name) : null;
+  const priceCheck = checkPrice(name, price, config, live ? live.price : undefined);
   if (!priceCheck.ok) throw new HttpError(400, priceCheck.message);
 
   await ensureCash(models, config, userId);

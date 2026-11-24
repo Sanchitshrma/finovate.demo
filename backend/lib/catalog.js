@@ -8,9 +8,11 @@ const getReferencePrice = (symbol) => (isTradable(symbol) ? catalog[symbol] : nu
  * a reference price it knows. This stops "buy at ₹0.01" tampering. The complete fix is
  * server-side quotes; this is the pragmatic first line of defence for a simulator.
  */
-function checkPrice(symbol, price, { priceCheckEnabled, priceTolerancePct }) {
-  const ref = getReferencePrice(symbol);
-  if (ref === null) return { ok: false, message: "This stock is not available in the demo." };
+function checkPrice(symbol, price, { priceCheckEnabled, priceTolerancePct }, liveReference) {
+  const catalogRef = getReferencePrice(symbol);
+  if (catalogRef === null) return { ok: false, message: "This stock is not available in the demo." };
+  // Prefer the live price from the price hub; fall back to the static catalog price.
+  const ref = Number.isFinite(liveReference) && liveReference > 0 ? liveReference : catalogRef;
   if (!priceCheckEnabled) return { ok: true };
   const lo = ref * (1 - priceTolerancePct / 100);
   const hi = ref * (1 + priceTolerancePct / 100);

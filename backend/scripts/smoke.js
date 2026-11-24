@@ -108,6 +108,37 @@ const ITC = 407.15; // reference price used by the server's price check
   const cors = await call("GET", "/health", { headers: { Origin: "https://evil.example" } });
   check("CORS: unknown origin is refused (403)", cors.status === 403 && !cors.headers.get("access-control-allow-origin"));
 
+  console.log("\nLive prices, limits and WebSocket");
+  const lim = await call("GET", "/limits", { token });
+  check("/limits reports the watchlist cap", lim.status === 200 && lim.body?.maxWatchlist > 0, JSON.stringify(lim.body));
+  const qt = await call("GET", "/quotes?symbols=ITC,TCS", { token });
+  check("/quotes returns current prices", qt.status === 200 && qt.body?.quotes?.length === 2 && qt.body.quotes[0].price > 0, JSON.stringify(qt.body));
+  check("/quotes requires sign-in", (await call("GET", "/quotes?symbols=ITC")).status === 401);
+  const WS = require("ws");
+  const wsUrl = BASE.replace(/^http/i, "ws") + "/ws";
+  const stream = await new Promise((resolve) => {
+    const got = { ready: false, snapshot: false, tick: false };
+    const ws = new WS(wsUrl);
+    const timer = setTimeout(() => { try { ws.close(); } catch (_) {} resolve(got); }, 8000);
+    ws.on("open", () => ws.send(JSON.stringify({ type: "auth", token })));
+    ws.on("message", (d) => {
+      const m = JSON.parse(d.toString());
+      if (m.type === "ready") { got.ready = true; ws.send(JSON.stringify({ type: "subscribe", symbols: ["ITC", "TCS", "SBIN", "LT", "HUL"] })); }
+      if (m.type === "snapshot") got.snapshot = m.quotes.length === 5;
+      if (m.type === "tick") { got.tick = true; clearTimeout(timer); ws.close(); resolve(got); }
+    });
+    ws.on("error", () => { clearTimeout(timer); resolve(got); });
+  });
+  check("WebSocket: signs in and receives a price snapshot", stream.ready && stream.snapshot, JSON.stringify(stream));
+  check("WebSocket: live price ticks arrive", stream.tick, "no tick within 8 s");
+  const badClose = await new Promise((resolve) => {
+    const ws = new WS(wsUrl);
+    ws.on("open", () => ws.send(JSON.stringify({ type: "auth", token: "not.a.valid.token" })));
+    ws.on("close", (code) => resolve(code));
+    ws.on("error", () => resolve("error"));
+  });
+  check("WebSocket: a bad token is refused (close code 4001)", badClose === 4001, "got " + badClose);
+
   if (RATE) {
     console.log("\nRate limiting (this blocks your IP for ~15 minutes)");
     let last;

@@ -83,6 +83,7 @@ class FakeModel {
     const i = this.docs.findIndex((d) => matches(d, filter));
     return i === -1 ? null : this.docs.splice(i, 1)[0];
   }
+  async countDocuments(filter = {}) { await tick(); return this.docs.filter((d) => matches(d, filter)).length; }
   async deleteOne(filter) { await this.findOneAndDelete(filter); }
   async deleteMany(filter) { await tick(); this.docs = this.docs.filter((d) => !matches(d, filter)); }
 }

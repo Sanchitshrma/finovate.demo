@@ -11,7 +11,9 @@ Finovate is a prototype for practicing a stock watchlist and simulated order flo
 - 🔐 **Authentication** — Signup/login flow using JWT and bcrypt password hashing
 - 📊 **Paper-trading dashboard** — Watchlist, simulated holdings, positions, and order history
 - 💹 **Simulated Order Execution** — Buy/sell flow with automatic weighted-average cost-basis calculation on holdings
-- ⭐ **Watchlist** — Add/remove stocks per user, backed by a unique index to prevent duplicates
+- ⭐ **Watchlist** — Add/remove stocks per user (unique index, real per-user limit, default 50)
+- ⚡ **Live simulated prices** — A server-side price hub streams ticks to the dashboard over WebSocket (`/ws`), with automatic reconnect and a REST fallback. The feed is simulated and labelled as such
+- 🧰 **Optional Redis** — Shared cache for AI summaries and price history, rate limits that survive restarts, and one price feed shared by several API servers. Fully optional: without `REDIS_URL` everything still works
 - 🤖 **Experimental AI summary** — On-demand summary generated through the configured Gemini integration; output has no source citations and may be inaccurate
 - 📈 **Price charts** — Historical price visualization with Chart.js; configured providers or simulated fallback may be used
 - **AI output rendering** — AI-generated HTML is sanitized with DOMPurify before rendering
@@ -163,6 +165,10 @@ Frontend runs on `http://localhost:3001`.
 | `POST` | `/auth/handoff/exchange` | Exchange a handoff code for an access token (once) |
 | `GET` | `/verify` | Validate the current JWT |
 | `GET` | `/funds` | Virtual cash balance (server-side ledger) |
+| `GET` | `/limits` | Server limits (currently the watchlist size) |
+| `GET` | `/quotes?symbols=A,B` | Current prices from the price hub (same source as the stream) |
+| `GET` | `/market/history?symbol=&years=` | Real daily price history (cached; provider set by `MARKET_DATA_PROVIDER`) |
+| `WS` | `/ws` | Live price stream (JWT sent in the first message; see [docs/STAGE_4_REALTIME_AND_CACHE.md](docs/STAGE_4_REALTIME_AND_CACHE.md)) |
 | `GET` | `/allHoldings` | Get the authenticated user's holdings |
 | `GET` | `/allPositions` | Get the authenticated user's positions |
 | `POST` | `/newOrder` | Record a simulated buy/sell order |
@@ -177,7 +183,7 @@ All routes except `/signup`, `/login`, `/auth/handoff/exchange` and `/health` re
 ## ⚠️ Prototype limits
 
 - This project records simulated trades for demonstration purposes. It does not connect to a broker or exchange and does not accept deposits or enable withdrawals.
-- Price data may be delayed or generated. AI output may be inaccurate, has no source citations, and is not investment advice.
+- Live prices are produced by the server's simulated price hub, not by an exchange. Showing real exchange data to other people usually needs a data licence, so check that before connecting a real feed. Price data may be delayed or generated. AI output may be inaccurate, has no source citations, and is not investment advice.
 - This repository has not completed a production security, privacy, reliability, or legal review. Do not enter real banking or brokerage credentials or reuse an important password.
 
 ---
@@ -186,7 +192,7 @@ All routes except `/signup`, `/login`, `/auth/handoff/exchange` and `/health` re
 
 - Define product scope, data provenance, privacy policy, terms, and operational ownership.
 - Add server-side validation, authorization review, abuse controls, observability, and backups.
-- Add CI that runs `npm test` on every push (the backend has 87 automated tests; see [TESTING.md](TESTING.md)).
+- Add CI that runs `npm test` on every push (the backend has 177 automated tests and the dashboard 50, including real-Redis and real-WebSocket tests; see [TESTING.md](TESTING.md)).
 - Replace browser token storage with a reviewed httpOnly-cookie session design.
 - Add source-grounded RAG only after establishing trusted, versioned source documents and evaluation criteria.
 

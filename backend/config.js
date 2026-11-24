@@ -55,6 +55,15 @@ function loadConfig(env = process.env) {
     // Max time to wait for Gemini, in milliseconds. 0 means no limit from this server
     // (your host's own request limit, e.g. Render's 100 s, still applies).
     aiTimeoutMs: env.AI_TIMEOUT_MS === undefined || env.AI_TIMEOUT_MS === "" ? 120000 : Math.max(0, Number(env.AI_TIMEOUT_MS) || 0),
+    // Optional Redis. Without it everything still works (in-memory cache, per-process rate limits).
+    redisUrl: (env.REDIS_URL || "").trim(),
+    // Real cap on a user's watchlist (the dashboard shows it as "n / max tracked").
+    maxWatchlist: Number(env.MAX_WATCHLIST) > 0 ? Math.min(Math.floor(Number(env.MAX_WATCHLIST)), 200) : 50,
+    // How often the simulated price feed ticks, in milliseconds.
+    tickIntervalMs: Math.max(250, Number(env.TICK_INTERVAL_MS) || 1000),
+    wsMaxConnectionsPerUser: Math.max(1, Number(env.WS_MAX_CONNECTIONS_PER_USER) || 5),
+    aiCacheTtlSeconds: Number(env.AI_CACHE_TTL_SECONDS) >= 0 && env.AI_CACHE_TTL_SECONDS !== undefined && env.AI_CACHE_TTL_SECONDS !== "" ? Number(env.AI_CACHE_TTL_SECONDS) : 12 * 3600,
+    historyCacheTtlSeconds: Number(env.HISTORY_CACHE_TTL_SECONDS) || 6 * 3600,
     startingBalance: Number(env.STARTING_BALANCE) || 50000,
     // The client supplies the order price, so it must stay near a server-side reference price.
     // Set PRICE_CHECK=off if you plug in a live market-data feed whose prices differ from the demo catalog.

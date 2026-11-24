@@ -5,11 +5,11 @@
  */
 const { HttpError } = require("./HttpError");
 const { round2 } = require("./validation");
+const { createCache } = require("./cache");
 
 const ALLOWED_YEARS = [0.5, 1, 2, 5];
 const YAHOO_RANGE = { 0.5: "6mo", 1: "1y", 2: "2y", 5: "5y" };
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // daily bars: refreshing more often gains nothing
-const CACHE_MAX_ENTRIES = 500;
+const CACHE_TTL_SECONDS = 6 * 60 * 60; // daily bars: refreshing more often gains nothing
 const REQUEST_TIMEOUT_MS = 15000;
 
 const isoDay = (unixSeconds) => new Date(unixSeconds * 1000).toISOString().slice(0, 10);
@@ -73,21 +73,16 @@ const providers = {
   },
 };
 
-function createMarketData({ config, fetchImpl = (...args) => fetch(...args), now = () => Date.now() }) {
-  const cache = new Map();    // key -> { at, data }
-  const inflight = new Map(); // key -> Promise (concurrent identical requests share one upstream call)
-
+function createMarketData({ config, fetchImpl = (...args) => fetch(...args), cache = createCache() }) {
   async function getHistory(symbol, years) {
     const provider = providers[config.marketDataProvider];
     if (!provider) throw new HttpError(503, "Market data is not configured on the server.");
     if (!ALLOWED_YEARS.includes(years)) throw new HttpError(400, "Range must be 0.5, 1, 2 or 5 years.");
 
-    const key = `${config.marketDataProvider}:${symbol}:${years}`;
-    const hit = cache.get(key);
-    if (hit && now() - hit.at < CACHE_TTL_MS) return hit.data;
-    if (inflight.has(key)) return inflight.get(key);
-
-    const job = (async () => {
+    // Shared cache (Redis when configured, memory otherwise). Identical simultaneous requests share one
+    // upstream call, and failures are never cached.
+    const ttl = config.historyCacheTtlSeconds || CACHE_TTL_SECONDS;
+    const { value } = await cache.wrap(`hist:${config.marketDataProvider}:${symbol}:${years}`, ttl, async () => {
       let points;
       try {
         points = await provider(symbol, years, { fetchImpl, config });
@@ -97,14 +92,9 @@ function createMarketData({ config, fetchImpl = (...args) => fetch(...args), now
         throw new HttpError(502, "Market data provider is unavailable.");
       }
       if (points.length < 2) throw new HttpError(404, "Not enough price history for this symbol.");
-      const data = { symbol, source: config.marketDataProvider, currency: "INR", points };
-      if (cache.size >= CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value);
-      cache.set(key, { at: now(), data });
-      return data;
-    })().finally(() => inflight.delete(key));
-
-    inflight.set(key, job);
-    return job;
+      return { symbol, source: config.marketDataProvider, currency: "INR", points };
+    });
+    return value;
   }
 
   return { getHistory };

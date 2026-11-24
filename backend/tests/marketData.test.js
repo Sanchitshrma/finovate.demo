@@ -1,5 +1,6 @@
 const { parseYahoo, parseTwelveData, createMarketData } = require("../lib/marketData");
 const { HttpError } = require("../lib/HttpError");
+const { createCache } = require("../lib/cache");
 
 // Shapes follow the providers' documented JSON responses.
 const yahooOk = (closes, start = 1700000000) => ({
@@ -71,7 +72,7 @@ describe("market data service", () => {
   test("cache expires after 6 hours", async () => {
     let t = 0;
     const f = okFetch();
-    const md = createMarketData({ config: cfg, fetchImpl: f, now: () => t });
+    const md = createMarketData({ config: cfg, fetchImpl: f, cache: createCache({ now: () => t }) });
     await md.getHistory("TCS", 1);
     t = 6 * 60 * 60 * 1000 + 1;
     await md.getHistory("TCS", 1);

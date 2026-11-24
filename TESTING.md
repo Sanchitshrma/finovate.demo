@@ -12,14 +12,17 @@ cp backend/.env ../backend.env.backup       # keep your old env
 node -v                                     # must be 18 or newer (the API uses built-in fetch)
 ```
 
-## 1. Automated tests (no database needed) — 118 tests
+## 1. Automated tests (no database needed) — 177 tests (165 without Redis)
 ```bash
 cd backend && npm install && npm test
+# with a real Redis, 12 more tests run (shared cache / rate limits / leader election / failover):
+docker run -d -p 6379:6379 redis:7        # or: brew install redis && redis-server
+REDIS_TEST_URL=redis://127.0.0.1:6379 npm test
 ```
 Covers config rules, validation, order logic (including simultaneous requests), auth, access control,
 the login handoff, the AI proxy, CORS and rate limiting.
 
-Dashboard logic (chart data, price consistency, real-data fallback, no request loops) has its own tests (12):
+Dashboard logic (chart data, price consistency, real-data fallback, no request loops) has its own tests (50):
 ```bash
 cd dashboard && CI=true npm test -- --watchAll=false
 ```
@@ -69,6 +72,10 @@ Remove the throw-away users afterwards in mongosh:
 - [ ] Open the app in two tabs and sell the same shares in both at once: one succeeds, one is refused.
 - [ ] AI Insights: for TCS the chart is irregular like a real stock (not a repeating wave), ends today, and the line under the chart names the source (e.g. Yahoo Finance). The summary appears within roughly 10–30 s.
 - [ ] AI Insights with the backend switched to `MARKET_DATA_PROVIDER=none`: the chart still renders, with an amber "Showing simulated prices" note.
+- [ ] Watchlist header shows `● Live · simulated` and prices change every second or so with no page reload.
+- [ ] Stop the backend: the header changes to `Reconnecting…`; start it again: it returns to `Live · simulated` by itself.
+- [ ] The label shows the server's real limit (for example `9 / 50 tracked`); with `MAX_WATCHLIST=3` the Add button is disabled when full.
+- [ ] Add Stock window: `Show more` reveals the next 24 stocks; stocks you track show `Added`.
 - [ ] Orders page lists your orders; Summary numbers match Funds.
 - [ ] Logo: the Finovate mark appears in the landing navbar, footer, dashboard menu and browser tab.
 - [ ] Leave the dashboard open past the token lifetime (or set JWT_EXPIRES_IN=1m): you are sent back to sign-in instead of seeing errors.
