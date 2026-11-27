@@ -18,6 +18,9 @@ To see exactly where it stops, open the browser DevTools (Network tab) and sign 
 | Toast: "Too many sign-in attempts" | 10 wrong passwords in 15 minutes from one address (successful logins are not counted) | Wait a few minutes. For local testing only: `RATE_LIMIT_DISABLED=true` in `backend/.env` |
 | Watchlist says `Not streaming` or stays on `Reconnecting…` | The WebSocket cannot connect: backend not running, a proxy/host without WebSocket support, `CORS_ORIGINS` (production) missing the dashboard address, or the session ended | Prices still refresh through the REST fallback, so the app keeps working. Check the backend terminal and DevTools -> Network -> WS. `Signed out` means sign in again |
 | Backend prints `Redis is not reachable at startup` or `rate limits are per-process` | `REDIS_URL` is set but Redis was not reachable when the API started | The API runs without Redis. Fix `REDIS_URL` / start Redis and restart the API (rate limits only switch to Redis at startup) |
+| Prices do not match the real market | They are simulated around old reference prices (by design) | See "Why prices differ from the real market" in docs/HEALTH_CHECKS.md; `npm run refresh-catalog` brings the reference prices up to date |
+| `/health` says `"cache":"redis-unavailable"` | `REDIS_URL` is set but Redis cannot be reached; the API keeps working without it | Start Redis or fix `REDIS_URL`, then restart the API |
+| Not sure what is wrong | Anything | Run `cd backend && npm run doctor` |
 | Two servers show different prices | They are not sharing Redis, so each runs its own simulated feed | Set the same `REDIS_URL` on all servers |
 | "Your watchlist is full" | `MAX_WATCHLIST` reached (default 50) | Remove a stock, or raise `MAX_WATCHLIST` on the backend |
 | "Invalid email or password" for an account that used to work | Wrong password, or the account is in a different database (`MONGODB_URL`) | Check `MONGODB_URL`; run `npm run check-data` |

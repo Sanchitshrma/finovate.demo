@@ -87,7 +87,7 @@ function createApp({
   // Compared against when the email is unknown, so response time does not reveal which emails exist.
   const dummyHash = bcrypt.hashSync("not-a-real-password", config.bcryptRounds);
 
-  app.get("/health", (req, res) => res.json({ ok: true, cache: cache.kind, prices: priceHub.mode }));
+  app.get("/health", (req, res) => res.json({ ok: true, cache: cache.status(), prices: priceHub.mode }));
 
   // ── Watchlist ────────────────────────────────────────────────────
   app.get("/watchlist", authenticateToken, asyncHandler(async (req, res) => {

@@ -1,5 +1,7 @@
 # Testing Finovate
 
+For a one-command check of tokens, Redis, MongoDB, the price feed and a running server, run `cd backend && npm run doctor` (see [docs/HEALTH_CHECKS.md](docs/HEALTH_CHECKS.md)).
+
 Sign-in not working? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 Run these in order. Each layer catches a different kind of problem.
@@ -12,7 +14,7 @@ cp backend/.env ../backend.env.backup       # keep your old env
 node -v                                     # must be 18 or newer (the API uses built-in fetch)
 ```
 
-## 1. Automated tests (no database needed) — 177 tests (165 without Redis)
+## 1. Automated tests (no database needed) — 213 tests (201 without Redis)
 ```bash
 cd backend && npm install && npm test
 # with a real Redis, 12 more tests run (shared cache / rate limits / leader election / failover):

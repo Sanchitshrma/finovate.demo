@@ -103,7 +103,11 @@ function createCache({ redisUrl = "", logger = console, now = () => Date.now(), 
     client.disconnect(); // not connected: just stop trying
   }
 
-  return { kind: client ? "redis" : "memory", client, get, set, del, wrap, close, ready, isReady, namespace: NAMESPACE };
+  // The truthful state, for /health and diagnostics: "redis" (connected), "memory", or "redis-unavailable"
+  // (REDIS_URL is set but the connection is down, so the app is running without it for now).
+  const status = () => (!client ? "memory" : isReady() ? "redis" : "redis-unavailable");
+
+  return { kind: client ? "redis" : "memory", client, get, set, del, wrap, close, ready, isReady, status, namespace: NAMESPACE };
 }
 
 module.exports = { createCache, NAMESPACE };

@@ -112,6 +112,7 @@ Run it:
 npm run dev      # development (auto-restart)
 npm start        # production-style
 npm test         # automated tests (no database needed)
+npm run doctor   # checks config, JWT, MongoDB, Redis, price feed and a running server (see docs/HEALTH_CHECKS.md)
 ```
 Backend runs on `http://localhost:8000`.
 
@@ -192,7 +193,7 @@ All routes except `/signup`, `/login`, `/auth/handoff/exchange` and `/health` re
 
 - Define product scope, data provenance, privacy policy, terms, and operational ownership.
 - Add server-side validation, authorization review, abuse controls, observability, and backups.
-- Add CI that runs `npm test` on every push (the backend has 177 automated tests and the dashboard 50, including real-Redis and real-WebSocket tests; see [TESTING.md](TESTING.md)).
+- Add CI that runs `npm test` on every push (the backend has 213 automated tests and the dashboard 50, including real-Redis and real-WebSocket tests; see [TESTING.md](TESTING.md)).
 - Replace browser token storage with a reviewed httpOnly-cookie session design.
 - Add source-grounded RAG only after establishing trusted, versioned source documents and evaluation criteria.
 

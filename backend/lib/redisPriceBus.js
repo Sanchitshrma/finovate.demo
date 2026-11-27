@@ -53,7 +53,15 @@ function createRedisPriceBus({ client, logger = console, instanceId = crypto.ran
         if (msg.from !== instanceId) handlers.onTick(msg.quotes);
       } catch (_) { /* ignore malformed messages */ }
     });
-    try { await sub.subscribe(channel); } catch (e) { logger.error("price hub: subscribe failed:", e.message); }
+    // Never block startup on Redis. The subscribe command is queued by the client and completes by itself
+    // whenever the connection is (re)established; we only give it a moment so that, in the normal case,
+    // we are subscribed before the first election. (Awaiting it unconditionally hung the whole server at
+    // startup whenever Redis was unreachable.)
+    const subscribed = sub.subscribe(channel).catch((e) => logger.error("price hub: subscribe failed:", e.message));
+    // Only worth waiting when the connection is up (or coming up); if it is already known to be down, don't wait at all.
+    if (client.status === "ready") {
+      await Promise.race([subscribed, new Promise((resolve) => { const t = setTimeout(resolve, 1500); if (t.unref) t.unref(); })]);
+    }
     try {
       const all = await client.hgetall(hashKey);
       handlers.onSnapshot(Object.values(all).map((v) => JSON.parse(v)));
@@ -75,7 +83,10 @@ function createRedisPriceBus({ client, logger = console, instanceId = crypto.ran
     if (timer) clearInterval(timer);
     timer = null;
     try { await client.eval(RESIGN, 1, leaderKey, instanceId); } catch (_) {}
-    if (sub) { try { await sub.quit(); } catch (_) { sub.disconnect(); } }
+    if (sub) {
+      if (sub.status === "ready") { try { await sub.quit(); return; } catch (_) { /* fall through */ } }
+      sub.disconnect();
+    }
   }
 
   return { start, publish, stop, get instanceId() { return instanceId; } };

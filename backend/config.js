@@ -60,6 +60,8 @@ function loadConfig(env = process.env) {
     // Real cap on a user's watchlist (the dashboard shows it as "n / max tracked").
     maxWatchlist: Number(env.MAX_WATCHLIST) > 0 ? Math.min(Math.floor(Number(env.MAX_WATCHLIST)), 200) : 50,
     // How often the simulated price feed ticks, in milliseconds.
+    // How far (in %) the simulated price may drift from its reference price. Lower = closer to the reference.
+    simMaxDeviationPct: Number(env.SIM_MAX_DEVIATION_PCT) > 0 ? Math.min(Number(env.SIM_MAX_DEVIATION_PCT), 10) : 10,
     tickIntervalMs: Math.max(250, Number(env.TICK_INTERVAL_MS) || 1000),
     wsMaxConnectionsPerUser: Math.max(1, Number(env.WS_MAX_CONNECTIONS_PER_USER) || 5),
     aiCacheTtlSeconds: Number(env.AI_CACHE_TTL_SECONDS) >= 0 && env.AI_CACHE_TTL_SECONDS !== undefined && env.AI_CACHE_TTL_SECONDS !== "" ? Number(env.AI_CACHE_TTL_SECONDS) : 12 * 3600,

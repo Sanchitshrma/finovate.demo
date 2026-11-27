@@ -30,7 +30,7 @@ const startServer = async () => {
     const cache = createCache({ redisUrl: config.redisUrl });
     if (!config.redisUrl) {
       console.log("Redis not configured: using in-memory cache and per-process rate limits");
-    } else if (await cache.ready(3000)) {
+    } else if (await cache.ready(2000)) {
       console.log("Redis connected: shared cache, rate limits and price feed");
     } else {
       console.warn("Redis is not reachable at startup: continuing without it (in-memory cache, per-process rate limits)");

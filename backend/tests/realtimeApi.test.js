@@ -1,6 +1,7 @@
 const request = require("supertest");
 const { createApp } = require("../app");
 const { createFakeModels } = require("./helpers/fakeDb");
+const { createCache } = require("../lib/cache");
 const testConfig = require("./helpers/testConfig");
 
 let models, config, app;
@@ -22,6 +23,15 @@ describe("health", () => {
   test("reports the cache backend and price-feed role", async () => {
     const r = await request(app).get("/health");
     expect(r.body).toEqual({ ok: true, cache: "memory", prices: "local" });
+  });
+});
+
+describe("health tells the truth about Redis", () => {
+  test("with REDIS_URL set but Redis down it says so (not 'redis')", async () => {
+    const cache = createCache({ redisUrl: "redis://127.0.0.1:1", logger: { error() {} }, redisOptions: { lazyConnect: true } });
+    make({}, { cache });
+    expect((await request(app).get("/health")).body.cache).toBe("redis-unavailable");
+    await cache.close();
   });
 });
 

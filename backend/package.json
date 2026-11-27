@@ -8,7 +8,9 @@
     "test": "jest --runInBand",
     "smoke": "node scripts/smoke.js",
     "check-data": "node scripts/check-data.js",
-    "check-market": "node scripts/check-market.js"
+    "check-market": "node scripts/check-market.js",
+    "refresh-catalog": "node scripts/refresh-catalog.js",
+    "doctor": "node scripts/doctor.js"
   },
   "author": "Sanchit",
   "license": "ISC",

@@ -30,7 +30,13 @@ MongoDB queries here are small and indexed, so Redis does not make them noticeab
 The simulated feed is a deliberate choice for a public demo. To use real quotes, replace `step()` in the price hub with an adapter for your provider; the stream, `/quotes` and the order check need no changes. First check the licence: broker API keys are generally for the account holder's own use, one NSE-authorised vendor states that real-time data may not be shown on trading-education platforms, and NSE lists a fee for displaying even 15-minute-delayed data on a website or app. Also set `PRICE_CHECK=off` or widen `PRICE_TOLERANCE_PCT` if real prices can differ from the catalog.
 
 ## Tests
-Backend: 177 tests (165 without Redis). `REDIS_TEST_URL=redis://127.0.0.1:6379 npm test` also runs 12 tests against a real Redis: shared cache, shared and persistent rate limits, leader election, crash take-over, and recovery after a Redis outage. The gateway tests use real sockets. Dashboard: 50 tests (stream reconnect logic, price source order, live watchlist updates). `npm run smoke` checks `/limits`, `/quotes` and a real WebSocket session against a running server.
+Backend: 213 tests (201 without Redis). `REDIS_TEST_URL=redis://127.0.0.1:6379 npm test` also runs 12 tests against a real Redis: shared cache, shared and persistent rate limits, leader election, crash take-over, and recovery after a Redis outage. The gateway tests use real sockets. Dashboard: 50 tests (stream reconnect logic, price source order, live watchlist updates). `npm run smoke` checks `/limits`, `/quotes` and a real WebSocket session against a running server.
+
+## Diagnostics, and a bug they found
+
+`npm run doctor` (see [HEALTH_CHECKS.md](HEALTH_CHECKS.md)) checks configuration, web tokens, MongoDB, Redis, the price feed and a running server. Running it against a server started while Redis was down exposed a real bug: the price bus waited forever to subscribe, so the API never began listening. It now starts in about 3 seconds without Redis, serves with an in-memory cache and per-process rate limits, and rejoins Redis by itself when it returns (restart the API to move rate limits back to Redis). `/health` now reports `redis-unavailable` honestly instead of `redis`.
+
+`SIM_MAX_DEVIATION_PCT` (default 10) limits how far a simulated price may drift from its reference, and `npm run refresh-catalog` updates the reference prices from recent real closes, so the simulation can sit close to the market (it remains a simulation).
 
 ## Remaining work
 Real market data with a proper licence; metrics and alerts (connections, tick lag, cache hit rate); load testing the gateway; a larger symbol universe; moving the JWT out of browser storage.

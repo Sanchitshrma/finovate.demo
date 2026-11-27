@@ -34,6 +34,20 @@ describe("price hub", () => {
       expect(p).toBeLessThanOrEqual(catalog[s] * 1.1 + 0.01);
     }
   });
+  test("the maximum drift is configurable (SIM_MAX_DEVIATION_PCT), so prices can be kept close to the reference", async () => {
+    const hub = createPriceHub({ catalog, config: { ...config, simMaxDeviationPct: 2 }, rng: seeded(21) });
+    let moved = false;
+    for (let i = 0; i < 20000; i++) {
+      await hub.tick();
+      for (const s of Object.keys(catalog)) {
+        const p = hub.getQuote(s).price;
+        expect(p).toBeGreaterThanOrEqual(catalog[s] * 0.98 - 0.01);
+        expect(p).toBeLessThanOrEqual(catalog[s] * 1.02 + 0.01);
+        if (p !== catalog[s]) moved = true;
+      }
+    }
+    expect(moved).toBe(true);
+  });
   test("subscribers can unsubscribe, and a failing subscriber cannot stop the feed", async () => {
     const logger = { error: jest.fn() };
     const hub = createPriceHub({ catalog, config, rng: seeded(5), logger });

@@ -2,7 +2,7 @@
  * The single source of live prices for the whole API.
  *
  * Right now the feed is SIMULATED: a mean-reverting random walk around each stock's reference
- * price (so prices wander realistically but never drift outside the order-price band). Everything
+ * price (so prices wander realistically but never drift further than SIM_MAX_DEVIATION_PCT, default 10%, from the reference). Everything
  * downstream (WebSocket stream, GET /quotes, order price checks) reads from here, so every screen
  * and every order sees the same number. To use real data later, replace `step()` with a provider
  * adapter; nothing else needs to change. (Check the data licence first: showing exchange data to
@@ -16,6 +16,7 @@ const gaussian = (rng) => (rng() + rng() + rng() + rng() - 2) * 1.73; // ~N(0,1)
 
 function createPriceHub({ catalog, config, rng = Math.random, now = () => Date.now(), bus = null, logger = console }) {
   const base = catalog;
+  const maxDev = (config.simMaxDeviationPct > 0 ? Math.min(config.simMaxDeviationPct, 10) : 10) / 100;
   const quotes = new Map();
   const listeners = new Set();
   let timer = null;
@@ -41,7 +42,7 @@ function createPriceHub({ catalog, config, rng = Math.random, now = () => Date.n
       if (rng() > 0.4) continue;
       const ref = base[symbol];
       let p = q.price + 0.01 * (ref - q.price) + q.price * 0.0012 * gaussian(rng); // pull toward ref + noise
-      p = round2(Math.min(ref * 1.1, Math.max(ref * 0.9, p))); // never beyond +/-10% of the reference
+      p = round2(Math.min(ref * (1 + maxDev), Math.max(ref * (1 - maxDev), p))); // never beyond +/- maxDev of the reference
       if (p === q.price) continue;
       const next = make(symbol, p);
       quotes.set(symbol, next);

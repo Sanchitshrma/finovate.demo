@@ -49,3 +49,10 @@ test("AI timeout defaults to 120 s, is configurable, and 0 means no limit", () =
   expect(loadConfig({ ...ok, AI_TIMEOUT_MS: "300000" }).aiTimeoutMs).toBe(300000);
   expect(loadConfig({ ...ok, AI_TIMEOUT_MS: "0" }).aiTimeoutMs).toBe(0);
 });
+
+test("SIM_MAX_DEVIATION_PCT defaults to 10 and is clamped to 0-10", () => {
+  expect(loadConfig(ok).simMaxDeviationPct).toBe(10);
+  expect(loadConfig({ ...ok, SIM_MAX_DEVIATION_PCT: "2" }).simMaxDeviationPct).toBe(2);
+  expect(loadConfig({ ...ok, SIM_MAX_DEVIATION_PCT: "50" }).simMaxDeviationPct).toBe(10);
+  expect(loadConfig({ ...ok, SIM_MAX_DEVIATION_PCT: "-1" }).simMaxDeviationPct).toBe(10);
+});
