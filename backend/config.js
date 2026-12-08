@@ -38,7 +38,16 @@ function loadConfig(env = process.env) {
 
   return Object.freeze({
     isProd: env.NODE_ENV === "production",
-    port: Number(env.PORT || 8000),
+    port: (() => {
+  const value = env.PORT;
+  const parsed = value ? Number(value) : 10000;
+
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed >= 65536) {
+    throw new Error(`Invalid PORT environment variable: ${value}`);
+  }
+
+  return parsed;
+})(),
     mongoUrl: env.MONGODB_URL,
     jwtSecret,
     jwtIssuer: env.JWT_ISSUER || "finovate-api",
